@@ -1,0 +1,213 @@
+# Vinyl Slicer
+
+Vinyl Slicer finds the pauses between the tracks of a vinyl side and writes a cut
+list, so you no longer have to set the markers in iZotope RX by hand.
+
+It is one program with two faces: a window for checking and correcting the cuts by
+hand, and a command line for whole folders in one go.
+
+## Download
+
+Get the latest `vinyl-slicer-windows.zip` from the
+[Releases page](https://github.com/marcus-at-localhost/audio-slicer/releases),
+unzip it and double-click `vinyl-slicer.exe`. It needs nothing else — no installer,
+no extra files. Windows may warn about an unknown publisher the first time
+("More info" → "Run anyway"), because the program is not code-signed.
+
+## How the detection works
+
+A simple dB threshold is unreliable on vinyl: crackle and clicks in the pauses jump
+over any fixed level. Vinyl Slicer therefore builds a *click-proof* level curve:
+
+1. The audio is band-limited to 120 Hz – 5 kHz (drops rumble and most hiss, keeps the
+   music body).
+2. Per 10 ms the *median* energy of ten 1 ms slices is taken — a click fills only one
+   or two of them.
+3. A 250 ms running median over those values removes pops and short bursts.
+
+The threshold then adapts to the side: it sits between the measured groove-noise floor
+and the typical music level. If you know the track count (e.g. from Discogs), enter it,
+and the N-1 most convincing pauses win.
+
+On 16 real sides the detection found 181 of 182 track starts and 180 of 182 track
+ends within ±1.5 s (mean deviation 0.18 s / 0.25 s).
+
+## The window
+
+Start the program without arguments (double-click). You get:
+
+- **Top bar:** open a side, demo side, play/pause, zoom, and a slider to blend between
+  the waveform and the spectrogram.
+- **Waveform with markers:** the whole side with a ruler, the click-proof level curve
+  and the spectrogram (colours like iZotope RX: blue = quiet, red = loud; low
+  frequencies at the bottom). The slider at the top blends between waveform and
+  spectrogram; at the right end you see the spectrogram alone.
+- **Markers:** every track has a start marker (blue, "▶ m:ss") and an end marker
+  (orange, "◀ m:ss"). Drag them to move, or type the time into the track table.
+- **Track table:** title (editable), start and end as text fields ("m:ss", "h:mm:ss"
+  or seconds), length, cut confidence.
+- **Settings panel (left):** track count, sensitivity, minimum pause, minimum track
+  length, pre-roll, post-roll, and whether pauses are left out (default, like your
+  RX regions) or kept.
+
+Keyboard and mouse:
+
+| Action | How |
+| --- | --- |
+| Play / pause | Space bar or the button |
+| Set a cut | Double-click into the waveform |
+| Move a marker | Drag the blue ▶ or orange ◀ flag, or type the time in the table |
+| Remove a cut | Right-click on a cut flag, or select it and press Delete |
+| Listen to a track | "Start" button in the table (plays from the track start) |
+| Listen to a transition | "Transition" button (4 s before to 4 s after the cut) |
+| Zoom | Mouse wheel over the waveform |
+
+Files can also be dragged into the window.
+
+### Loading times
+
+The spectrogram is computed once when a side is loaded, in a background thread. A
+37-minute side takes about 2–3 seconds. The level curve and the cuts are ready at the
+same moment.
+
+## Track names
+
+Names come from a text file beside the side, one line per track:
+
+```
+01. Walking In Jerusalem
+02. The Glory Road
+03. I'll Live On
+```
+
+The file is called `<name>-tracks.txt` (the same name as the audio file, with
+`-tracks.txt` instead of `.flac`). Numbering like "01." or "1)" is dropped; a tab
+followed by a time or comment is ignored. Empty lines are skipped.
+
+When you save the cut list, the names are written back to this file (only when they
+changed), so the next start finds them again.
+
+## Discogs titles and tags
+
+In the left panel under **Discogs**, enter the release number (e.g. `25004809`) or
+paste its discogs.com address and press **Load**. The program then:
+
+- uses all tracks of the release, unless the file name names a side ("… Side B",
+  "… - B", "(B)"); buttons switch to one side;
+- puts the track titles of that side into the track table and "Artist - Album" into
+  the cut list (CUE / LosslessCut);
+- warns when Discogs lists a different track count, with a button that looks for
+  exactly that many tracks;
+- when saving the tracks as FLAC, writes a full tag set (ALBUM, ARTIST, DATE, TRACKNUMBER over the whole album — side B continues
+  after side A —, ORGANIZATION, GENRE, STYLE, DISCOGS_* …) and names the files
+  `NN - Artist - Title.flac`. Optional: an album folder
+  `Artist\Artist - Year - Album` inside the target folder.
+
+Titles you edit in the track table win over the Discogs title. "Encoded by" and
+the rating are not on Discogs; set them under "Your tags" — they
+are remembered. WAV files get the Discogs names but no tags.
+
+The API token is the `DISCOGS_TOKEN` variable in your Windows user environment. Paste it in the Discogs panel and press Save to store it there; "Remove"
+deletes it again. Without a token Discogs is still asked, only slower. Downloaded releases are cached in
+`VINYLPIPE_CACHE` if set, else in `%LOCALAPPDATA%\vinyl-slicer\discogs-cache`.
+
+Command line: `--discogs 25004809 [--side B] --split tracks`.
+
+## Saving the result
+
+### Cut list beside the side (no re-encoding)
+
+Tick what you need and press "Save cut list" (the files go next to the audio file):
+
+- **CUE file (.cue)** — foobar2000 shows the side as tracks; LosslessCut can import it.
+- **LosslessCut project (<name>-proj.llc)** — LosslessCut loads it when the side is
+  opened, then exports the segments without re-encoding.
+- **RX marker list (.txt)** — the same format as the iZotope RX marker export.
+
+The names file `<name>-tracks.txt` is written beside them.
+
+### Tracks as files
+
+Choose FLAC or WAV and a target folder, then press "Save N tracks as …". A
+10 ms fade at every cut avoids audible clicks.
+
+## The command line
+
+The same program works without the window. Open a terminal in the folder of the
+.exe and pass one or more sides or folders:
+
+```
+vinyl-slicer SIDE.flac
+vinyl-slicer FOLDER
+vinyl-slicer A.flac B.flac --markers --split tracks --names names.txt
+```
+
+Without an output option, the CUE file and the RX marker list are written beside
+each side. Existing files are skipped unless `--force` is given.
+
+| Option | Meaning |
+| --- | --- |
+| `--cue` | write `<name>.cue` |
+| `--llc` | write `<name>-proj.llc` |
+| `--markers` | write `<name>.txt` (RX marker list) |
+| `--split DIR` | also write the tracks as files into DIR (relative: beside the side) |
+| `--format flac\|wav` | format for `--split` (default flac) |
+| `--names FILE` | track names, one per line; without it `<name>-tracks.txt` beside the side is used |
+| `--print` | only show the result, write nothing |
+| `--force` | overwrite existing files |
+| `--tracks N` | expected track count; 0 = automatic |
+| `--sensitivity P` | threshold between groove noise (0) and music (100), default 30 |
+| `--min-gap S` | shortest pause in seconds (default 0.8) |
+| `--min-track S` | shortest track in seconds (default 20) |
+| `--pre-roll S` | pause kept before each track start (default 0.3) |
+| `--post-roll S` | tail kept after each track end (default 0.5) |
+| `--keep-gaps` | gapless: the pause belongs to the track before (default: left out) |
+| `--gui` | open the side in the window instead |
+| `--screenshot FILE.png` | start, draw, save a picture of the window and exit (for checks) |
+
+Dragging a file onto the .exe does the same as passing it on the command line.
+
+If a `<name>.txt` RX marker list exists beside the side, every run compares the found
+cuts with it and prints the deviation per track plus a total hit rate.
+
+## CUE files
+
+A CUE file has no end time for a track: every track runs until the next track begins
+(the last one until the end of the audio file). The pauses between and after the tracks
+are therefore part of the track before them when a player reads the CUE file — that
+is how the CUE format works, not a mistake in the cut list. `INDEX 01` is the start of
+the track; `INDEX 00` marks where the pause before it begins. If you want the tracks
+without the pauses, use "Save tracks as files" (FLAC or WAV): these files end where
+the music ends. LosslessCut's project file also uses the real ends, so exporting from
+LosslessCut gives clean tracks too.
+
+## What does not work (yet)
+
+- Tracks that flow into each other without a pause (a segue) cannot be found by
+  level; set a cut by hand there (double-click).
+- Very short pieces (under about 30 s) with short pauses may need a hand-set cut.
+- Whether LosslessCut opens the `-proj.llc` automatically was not verified; if not,
+  import the `.cue` there.
+
+## Building from source
+
+Requires Rust 1.85 or newer (edition 2024).
+
+```
+cargo build --release
+```
+
+The program is then at `target/release/vinyl-slicer.exe` (or double-click
+`build-release.cmd`). `cargo test` runs the tests.
+
+Dependencies: eframe/egui (window), cpal (playback), symphonia (decoding), hound (WAV),
+flacenc (FLAC), rfd (file dialogs), ureq (Discogs), png (screenshot).
+
+## Releases
+
+Every version tag that starts with `v` (for example `v0.1.0`) makes GitHub Actions
+build the Windows program and attach `vinyl-slicer-windows.zip` to a new release.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

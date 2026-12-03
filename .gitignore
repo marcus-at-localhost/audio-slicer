@@ -1,0 +1,7 @@
+/target
+/shots
+/dist
+/app
+*.zip
+# Local toolchain workaround (points to a path on this machine only).
+/.cargo
