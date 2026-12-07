@@ -233,10 +233,10 @@ cargo build --release
 The program is then at `target/release/vinyl-slicer.exe` (or double-click
 `build-release.cmd`). `cargo test` runs the tests.
 
-The window title shows the program's version (for example `Vinyl Slicer v0.1.0`).
-The number comes from the `version` line in `Cargo.toml` — the one place to change
-it. A compiled program takes the number in when it is built, so change the line
-first and build afterwards.
+The window title shows the program's version: `Vinyl Slicer v` followed by the number
+from the `version` line in `Cargo.toml` (for example `Vinyl Slicer v0.2.0` for this
+release) — the one place to change it. A compiled program takes the number in when
+it is built, so change the line first and build afterwards.
 
 Dependencies: eframe/egui (window), cpal (playback), symphonia (decoding), hound (WAV),
 flacenc (FLAC), rfd (file dialogs), ureq (Discogs), png (screenshot).
@@ -260,6 +260,10 @@ Every version tag that starts with `v` (for example `v0.1.0`) makes GitHub Actio
 build the Windows program and attach `vinyl-slicer-windows.zip` to a new release.
 Set the same number in the `version` line of `Cargo.toml` before you set the tag:
 the built program shows that number in its window title.
+
+Each finished change to the program gets a new version: the next third number for
+a fix (for example `v0.2.1`), the next second number for a new feature or a new
+look (for example `v0.3.0`).
 
 ## License
 
