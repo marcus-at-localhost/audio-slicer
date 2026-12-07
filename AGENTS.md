@@ -34,6 +34,13 @@ each time.
   `vinyl-slicer-windows.zip` and attaches it to a GitHub release.
 - Never publish a version whose build or tests failed. Say in the summary which
   number was published and what it changes.
-- The builder cannot read GitHub's build result from this machine (private
-  repository, no GitHub CLI or token). Ask the person to look at the Releases
-  page after a new version is published.
+- The repository is public (since 2026-12-08), so the builder reads GitHub's
+  build result itself, without a token:
+  `https://api.github.com/repos/marcus-at-localhost/audio-slicer/releases` and
+  `.../actions/runs` (and the Releases / Actions pages in a signed-out browser).
+  After publishing, check that the "Release" run succeeded and that the release
+  carries `vinyl-slicer-windows.zip` before calling the version published; if
+  the API cannot be reached, ask the person to look at the Releases page.
+- Everything in the repository and its history is public. Never commit
+  credentials, tokens, local paths or personal files, and keep `.gitignore`
+  covering them.
