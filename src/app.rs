@@ -334,13 +334,25 @@ impl SlicerApp {
     pub fn new(cc: &eframe::CreationContext<'_>, open: Option<PathBuf>, screenshot: Option<PathBuf>) -> Self {
         crate::ui::theme::apply(&cc.egui_ctx);
 
-        let mut app = Self {
+        let mut app = Self::fresh(screenshot);
+        if let Some(p) = open {
+            app.start_loading(p);
+        } else if app.shot.is_some() {
+            app.screenshot_state(&cc.egui_ctx);
+        }
+        app
+    }
+
+    /// A window before anything is loaded.
+    fn fresh(screenshot: Option<PathBuf>) -> Self {
+        Self {
             audio: None,
             peaks: None,
             analysis: None,
             spectro: None,
-            // A calm, readable waveform by default; the spectrogram is in the View menu.
-            spectro_mix: 0.0,
+            // The standard view ("Both" in the View menu): the waveform blended with the
+            // spectrogram, with the detection overlay on it.
+            spectro_mix: 0.5,
             settings: Settings::default(),
             applied: Settings::default(),
             threshold_db: -60.0,
@@ -383,7 +395,7 @@ impl SlicerApp {
                 requested: false,
                 slot: Arc::new(Mutex::new(None)),
             }),
-            show_level: false,
+            show_level: true,
             show_inspector: true,
             open_detect: false,
             open_discogs: false,
@@ -396,13 +408,7 @@ impl SlicerApp {
             export_result: None,
             focus_title_once: false,
             emulate_focus: false,
-        };
-        if let Some(p) = open {
-            app.start_loading(p);
-        } else if app.shot.is_some() {
-            app.screenshot_state(&cc.egui_ctx);
         }
-        app
     }
 
     /// The demo state that `--screenshot` captures. For design review,
@@ -1256,4 +1262,17 @@ fn is_lossy(path: Option<&Path>) -> bool {
     path.and_then(|p| p.extension())
         .map(|e| e.to_string_lossy().to_ascii_lowercase())
         .is_some_and(|e| matches!(e.as_str(), "mp3" | "m4a" | "aac" | "mp4" | "ogg" | "oga" | "opus" | "wma" | "mka" | "webm"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SlicerApp;
+
+    #[test]
+    fn a_new_window_starts_in_the_both_view_with_the_detection_overlay() {
+        let app = SlicerApp::fresh(None);
+        // The View menu shows "Both" for every blend strictly between waveform and spectrogram.
+        assert!(app.spectro_mix > 0.0 && app.spectro_mix < 1.0, "spectro_mix = {}", app.spectro_mix);
+        assert!(app.show_level, "the level curve, threshold and pauses belong to the standard view");
+    }
 }

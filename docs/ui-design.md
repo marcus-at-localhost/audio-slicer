@@ -36,7 +36,11 @@ Preserve the CLI as an independent, supported way to use the same engine.
   at 150 % UI zoom.
 - **Workspace**: overview of the whole side with the visible range, time ruler, flag
   strip, waveform lane and track labels underneath; the track table below, resizable
-  by dragging the divider between them.
+  by dragging the divider between them. The lane's standard view is the View menu's
+  **Both** (waveform and spectrogram blended half and half) with the detection
+  overlay on: level curve, groove noise, threshold and pause shading. This is the
+  person's choice of 2026-12-07; "Wave", "Spectrum" and switching the overlay off
+  stay in the View menu.
 - **Inspector** (right, resizable 290-520 px, default 340): the selected track, then
   the groups "Detection", "Titles & Discogs" and "Save & export".
 - **Status bar**: on the left what the program is doing or found (errors in red with
@@ -128,8 +132,9 @@ these environment variables select other states, without which nothing changes:
 - `VINYL_SLICER_SHOT_SIZE=960x600` (minimum window)
 - `VINYL_SLICER_SHOT_ZOOM=1.5` (enlarged UI zoom; 0.5-3)
 - `VINYL_SLICER_SHOT_STATE` (comma separated): `empty`, `loading`, `error`, `none`
-  (no selection), `detection` (detection group open, level curve and spectrogram
-  shown), `export` (export running), `results` (cut list error and finished export),
+  (no selection), `detection` (detection group open, save group closed; level curve
+  and spectrogram on, which is the standard view since 2026-12-07), `export` (export
+  running), `results` (cut list error and finished export),
   `focus` (title field focused; egui paints keyboard focus only in a window that has
   the system focus, which a check window never has, so this state pretends it has).
 

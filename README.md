@@ -59,14 +59,17 @@ ends within ±1.5 s (mean deviation 0.18 s / 0.25 s).
 Start the program without arguments (double-click). You get:
 
 - **Toolbar:** open a side, the demo side, play/pause with the position, zoom (in,
-  out, fit), the View menu (waveform, spectrogram, or both blended, plus the
-  detection overlay), a toggle for the inspector and **Save & export**.
+  out, fit), the View menu (waveform, spectrogram, or both blended — the standard
+  view —, plus the detection overlay), a toggle for the inspector and **Save &
+  export**.
 - **Waveform:** the whole side as an overview with the visible range, a time ruler
   and the waveform. Every track has a start flag (teal, pointing right) and an end
   flag (orange, pointing left); each track is one marked region, as in iZotope RX or
-  LosslessCut. Pauses are shaded, the selected track is tinted. The View menu adds
-  the spectrogram (colours like iZotope RX: blue = quiet, red = loud; low frequencies
-  at the bottom) and the click-proof level curve with the threshold.
+  LosslessCut. Pauses are shaded, the selected track is tinted. The standard view
+  blends the waveform with the spectrogram (colours like iZotope RX: blue = quiet,
+  red = loud; low frequencies at the bottom) and shows the click-proof level curve
+  with the threshold. The View menu switches to the waveform alone or the
+  spectrogram alone, or hides the level curve.
 - **Track table:** title (editable), start and end as text fields ("m:ss", "h:mm:ss"
   or seconds), length, how the start was found, and buttons to play the track or its
   transition and to join it with the previous one.
@@ -230,6 +233,11 @@ cargo build --release
 The program is then at `target/release/vinyl-slicer.exe` (or double-click
 `build-release.cmd`). `cargo test` runs the tests.
 
+The window title shows the program's version (for example `Vinyl Slicer v0.1.0`).
+The number comes from the `version` line in `Cargo.toml` — the one place to change
+it. A compiled program takes the number in when it is built, so change the line
+first and build afterwards.
+
 Dependencies: eframe/egui (window), cpal (playback), symphonia (decoding), hound (WAV),
 flacenc (FLAC), rfd (file dialogs), ureq (Discogs), png (screenshot).
 
@@ -250,6 +258,8 @@ totals before a change to the detection and compare them after it; on the refere
 
 Every version tag that starts with `v` (for example `v0.1.0`) makes GitHub Actions
 build the Windows program and attach `vinyl-slicer-windows.zip` to a new release.
+Set the same number in the `version` line of `Cargo.toml` before you set the tag:
+the built program shows that number in its window title.
 
 ## License
 

@@ -64,9 +64,15 @@ fn main() {
     }
 }
 
+/// The window title with the version from Cargo.toml, the one place the number is kept
+/// (a compiled program has to be built again for a new number anyway).
+fn window_title() -> String {
+    format!("Vinyl Slicer v{}", env!("CARGO_PKG_VERSION"))
+}
+
 fn run_gui(open: Option<PathBuf>, screenshot: Option<PathBuf>) -> eframe::Result {
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("Vinyl Slicer")
+        .with_title(window_title())
         .with_inner_size([1440.0, 900.0])
         .with_min_inner_size([960.0, 600.0]);
     if screenshot.is_some() {
@@ -99,4 +105,15 @@ fn run_gui(open: Option<PathBuf>, screenshot: Option<PathBuf>) -> eframe::Result
         options,
         Box::new(move |cc| Ok(Box::new(app::SlicerApp::new(cc, open, screenshot)))),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::window_title;
+
+    #[test]
+    fn window_title_shows_the_version_of_the_project_file() {
+        let version = env!("CARGO_PKG_VERSION");
+        assert_eq!(window_title(), format!("Vinyl Slicer v{version}"));
+    }
 }
