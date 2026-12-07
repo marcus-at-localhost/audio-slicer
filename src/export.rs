@@ -8,13 +8,20 @@ use crate::audio::AudioData;
 pub enum Format {
     Flac,
     Wav,
+    /// The source's own format, cut without re-encoding (needs ffmpeg).
+    Copy,
 }
 
 impl Format {
-    pub fn ext(self) -> &'static str {
+    /// File extension of the slices; `Copy` keeps the source's extension.
+    pub fn ext(self, source: Option<&Path>) -> String {
         match self {
-            Format::Flac => "flac",
-            Format::Wav => "wav",
+            Format::Flac => "flac".into(),
+            Format::Wav => "wav".into(),
+            Format::Copy => source
+                .and_then(|p| p.extension())
+                .map(|e| e.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_else(|| "wav".into()),
         }
     }
 }
@@ -39,16 +46,16 @@ pub fn sanitize(name: &str) -> String {
     if s.is_empty() { "Track".into() } else { s }
 }
 
-pub fn slice_file_name(nr: usize, title: &str, fmt: Format) -> String {
-    format!("{:02} - {}.{}", nr, sanitize(title), fmt.ext())
+pub fn slice_file_name(nr: usize, title: &str, ext: &str) -> String {
+    format!("{:02} - {}.{}", nr, sanitize(title), ext)
 }
 
 /// File name of slice `i` (0-based): from its Discogs tags ("NN - Artist - Title") when
 /// it has some, else "NN - Title".
-pub fn named_slice(i: usize, slice: &Slice, tags: Option<&crate::discogs::Tags>, fmt: Format) -> String {
+pub fn named_slice(i: usize, slice: &Slice, tags: Option<&crate::discogs::Tags>, ext: &str) -> String {
     match tags {
-        Some(t) => crate::discogs::track_filename(t, fmt.ext()),
-        None => slice_file_name(i + 1, &slice.title, fmt),
+        Some(t) => crate::discogs::track_filename(t, ext),
+        None => slice_file_name(i + 1, &slice.title, ext),
     }
 }
 
@@ -102,9 +109,15 @@ pub fn write_slice(
     tags: Option<&crate::discogs::Tags>,
     path: &Path,
 ) -> Result<(), String> {
+    if fmt == Format::Copy {
+        let src = a.path.as_deref().ok_or("Cutting without re-encoding needs an audio file (not the demo side)")?;
+        let exe = crate::ffmpeg::find().ok_or("Cutting without re-encoding needs ffmpeg, which was not found")?;
+        return crate::ffmpeg::copy_slice(&exe, src, slice.start, slice.end, &slice.title, tags, path);
+    }
     let bits = a.export_bits();
     let ints = to_ints(a, slice.start, slice.end, bits, fade_s);
     match fmt {
+        Format::Copy => unreachable!(),
         Format::Wav => {
             let spec = hound::WavSpec {
                 channels: a.channels as u16,

@@ -26,7 +26,8 @@ Output:
   --markers            RX marker list <name>.txt (like the iZotope RX export)
   --split DIR          also write the tracks as files into DIR
                        (a relative DIR lies beside the side)
-  --format flac|wav    format for --split (default flac)
+  --format F          format for --split: flac (default), wav, or copy = the
+                       source format cut without re-encoding (needs ffmpeg)
   --names FILE         track names, one line per track (e.g. copied from Discogs);
                        without it, <name>-tracks.txt beside the side is read if it
                        exists; the names go into the CUE file, the project and the file names
@@ -113,7 +114,8 @@ pub fn parse(args: Vec<String>) -> Result<Mode, String> {
                 o.format = match it.next().as_deref().map(str::to_ascii_lowercase).as_deref() {
                     Some("flac") => Format::Flac,
                     Some("wav") => Format::Wav,
-                    _ => return Err("--format: flac or wav".into()),
+                    Some("copy" | "original") => Format::Copy,
+                    _ => return Err("--format: flac, wav or copy".into()),
                 }
             }
             "--print" | "--dry-run" => o.print_only = true,
@@ -335,7 +337,7 @@ fn side(path: &Path, o: &Options, release: Option<&Loaded>, score: &mut Score) -
     }
     let reference = std::fs::read_to_string(&paths.markers).ok().and_then(|t| export::parse_rx_markers(&t).ok());
     println!(
-        "  #   {:>10}  {:>10}  {:>9}  Cut before{}",
+        "  #   {:>10}  {:>10}  {:>9}  Start found{}",
         "Start",
         "End",
         "Length",
@@ -343,10 +345,10 @@ fn side(path: &Path, o: &Options, release: Option<&Loaded>, score: &mut Score) -
     );
     for (i, s) in slices.iter().enumerate() {
         let cut = if i == 0 {
-            "Start of side".to_string()
+            if s.start > 0.05 { "after lead-in".to_string() } else { "at file start".to_string() }
         } else {
             let c = cuts[i - 1].confidence;
-            format!("{} ({:.0} %)", if c >= 0.6 { "sure" } else { "CHECK" }, c * 100.0)
+            format!("{} ({:.0} %)", if c >= 0.6 { "after pause" } else { "CHECK pause" }, c * 100.0)
         };
         let delta = reference
             .as_ref()
@@ -424,7 +426,7 @@ fn side(path: &Path, o: &Options, release: Option<&Loaded>, score: &mut Score) -
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         for (i, s) in slices.iter().enumerate() {
             let tags = slice_tags[i].as_ref();
-            let out = dir.join(export::named_slice(i, s, tags, o.format));
+            let out = dir.join(export::named_slice(i, s, tags, &o.format.ext(Some(path))));
             if out.exists() && !o.force {
                 println!("  skipped, exists already: {}", out.display());
                 continue;

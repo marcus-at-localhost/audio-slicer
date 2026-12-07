@@ -4,6 +4,7 @@ mod cli;
 mod detect;
 mod discogs;
 mod export;
+mod ffmpeg;
 mod player;
 
 use std::path::PathBuf;

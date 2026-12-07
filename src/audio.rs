@@ -37,7 +37,28 @@ impl AudioData {
     }
 }
 
+/// Opens an audio file with the built-in decoder; formats it cannot read (Opus, WMA,
+/// ...) are decoded with ffmpeg when it is installed.
 pub fn load(path: &Path) -> Result<AudioData, String> {
+    match load_native(path) {
+        Ok(a) => Ok(a),
+        Err(native) => match crate::ffmpeg::decode(path) {
+            Ok((rate, channels, samples)) => Ok(AudioData {
+                rate,
+                channels,
+                // Lossy sources: the decoder gives more than 16 bits of detail.
+                bits: 24,
+                samples: Arc::new(samples),
+                name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                path: Some(path.to_path_buf()),
+            }),
+            Err(e) if e == "ffmpeg not found" => Err(format!("{native} - install ffmpeg to open this format")),
+            Err(e) => Err(format!("{native}; {e}")),
+        },
+    }
+}
+
+fn load_native(path: &Path) -> Result<AudioData, String> {
     let file = File::open(path).map_err(|e| format!("Datei kann nicht geöffnet werden: {e}"))?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();

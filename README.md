@@ -14,6 +14,25 @@ unzip it and double-click `vinyl-slicer.exe`. It needs nothing else — no insta
 no extra files. Windows may warn about an unknown publisher the first time
 ("More info" → "Run anyway"), because the program is not code-signed.
 
+## Audio formats and ffmpeg
+
+Vinyl Slicer opens WAV, FLAC, AIFF, MP3, M4A/AAC and Ogg Vorbis by itself. ffmpeg
+is **optional** and only needed for two things:
+
+- **opening other formats** such as Opus or WMA (ffmpeg decodes them for the program);
+- **"Original" export**: cutting the source file without re-encoding, like LosslessCut.
+  An MP3 stays an MP3, an M4A stays an M4A, with no quality loss and no conversion.
+  The cuts snap to the format's frame grid (a few milliseconds for MP3, AAC and Opus),
+  and there are no fades. Discogs tags are written into the slices too.
+
+ffmpeg is not included. The program looks for `ffmpeg.exe` next to
+`vinyl-slicer.exe`, then on the PATH; you can also pick it with "Choose ffmpeg.exe …"
+(remembered). Windows builds are available at <https://www.gyan.dev/ffmpeg/builds/>.
+
+For a lossy source (MP3, M4A, Opus …) the export starts on "Original". FLAC/WAV export
+from a lossy source keeps its sound exactly, but the files get much bigger and sound no
+better.
+
 ## How the detection works
 
 A simple dB threshold is unreliable on vinyl: crackle and clicks in the pauses jump
@@ -43,7 +62,7 @@ Start the program without arguments (double-click). You get:
   frequencies at the bottom). The slider at the top blends between waveform and
   spectrogram; at the right end you see the spectrogram alone.
 - **Markers:** every track has a start marker (blue, "▶ m:ss") and an end marker
-  (orange, "◀ m:ss"). Drag them to move, or type the time into the track table.
+  (orange, "◀ m:ss"). Each track is one marked region, as in iZotope RX or LosslessCut; its number at the bottom is green (sure), yellow (check) or blue (set by hand). Drag the flags to move, or type the time into the track table.
 - **Track table:** title (editable), start and end as text fields ("m:ss", "h:mm:ss"
   or seconds), length, cut confidence.
 - **Settings panel (left):** track count, sensitivity, minimum pause, minimum track
@@ -55,9 +74,9 @@ Keyboard and mouse:
 | Action | How |
 | --- | --- |
 | Play / pause | Space bar or the button |
-| Set a cut | Double-click into the waveform |
+| Split a track | Double-click into it |
 | Move a marker | Drag the blue ▶ or orange ◀ flag, or type the time in the table |
-| Remove a cut | Right-click on a cut flag, or select it and press Delete |
+| Join two tracks | Right-click the blue start flag of the later one, or "x" in the table |
 | Listen to a track | "Start" button in the table (plays from the track start) |
 | Listen to a transition | "Transition" button (4 s before to 4 s after the cut) |
 | Zoom | Mouse wheel over the waveform |
@@ -202,6 +221,19 @@ The program is then at `target/release/vinyl-slicer.exe` (or double-click
 
 Dependencies: eframe/egui (window), cpal (playback), symphonia (decoding), hound (WAV),
 flacenc (FLAC), rfd (file dialogs), ureq (Discogs), png (screenshot).
+
+### Checking the detection after a change
+
+Run the command line on a folder of sides that have a hand-made RX marker list
+(`<name>.txt`) beside them, with `--print` so nothing is written:
+
+```
+vinyl-slicer FOLDER --print
+```
+
+The last lines compare every found track start and end with the marker lists. Note the
+totals before a change to the detection and compare them after it; on the reference set
+(29 sides) they were: track count right on 28, starts 292 of 300, ends 291 of 300 (±1.5 s).
 
 ## Releases
 

@@ -14,6 +14,8 @@ use crate::export::{self, Format, Slice};
 use crate::player::Player;
 
 const PEAK_BLOCK: usize = 256;
+/// Width of the start/end marker flags (also their grab area).
+const FLAG_W: f32 = 62.0;
 
 const BG: Color32 = Color32::from_rgb(20, 22, 27);
 const LANE_BG: Color32 = Color32::from_rgb(27, 30, 37);
@@ -224,7 +226,6 @@ enum Handle {
     Start(usize),
     /// End marker of track i (0-based).
     End(usize),
-    Cut(usize),
 }
 
 #[derive(Clone, Copy)]
@@ -308,6 +309,8 @@ pub struct SlicerApp {
     discogs_tag: bool,
     /// Put the slices into "<Artist>\<Artist> - <Year> - <Album>" inside the target folder.
     album_folder: bool,
+    /// ffmpeg for cutting without re-encoding (None = not found).
+    ffmpeg: Option<PathBuf>,
 }
 
 impl SlicerApp {
@@ -362,6 +365,7 @@ impl SlicerApp {
             tag_opts: discogs::load_options(),
             discogs_tag: true,
             album_folder: false,
+            ffmpeg: crate::ffmpeg::find(),
             shot: screenshot.map(|path| Shot {
                 path,
                 frame: 0,
@@ -426,6 +430,12 @@ impl SlicerApp {
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| "Demo".into());
         self.out_dir = a.path.as_ref().map(|p| p.with_extension(""));
+        // Lossy sources (MP3, AAC, Opus ...) are best cut without re-encoding.
+        if is_lossy(a.path.as_deref()) && self.ffmpeg.is_some() {
+            self.format = Format::Copy;
+        } else if self.format == Format::Copy && a.path.is_none() {
+            self.format = Format::Flac;
+        }
         self.status = format!(
             "{}: {} · {} Hz · {} bit · {} channels",
             a.name,
@@ -699,7 +709,7 @@ impl SlicerApp {
                     }
                 });
             }
-            ui.checkbox(&mut self.discogs_tag, "Tag the FLAC slices and name them from Discogs");
+            ui.checkbox(&mut self.discogs_tag, "Tag the slices and name them from Discogs");
             ui.checkbox(&mut self.album_folder, "Album folder: Artist \\ Artist - Year - Album");
             egui::CollapsingHeader::new("Your tags (not on Discogs)").default_open(false).show(ui, |ui| {
                 egui::Grid::new("tagopts").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
@@ -740,14 +750,25 @@ impl SlicerApp {
         for (i, s) in self.start_overrides.iter() {
             if let Some(x) = out.get_mut(*i) { x.0 = *s; }
         }
+        // A track never runs into the next one.
+        for i in 1..out.len() {
+            let next = out[i].0;
+            let prev = &mut out[i - 1];
+            prev.1 = prev.1.min(next).max(prev.0);
+        }
         out
     }
 
-    /// Stores a hand-moved start marker; `None` clears the override.
+    /// Moves the start of track `i`. A track starts at its cut (the numbered flag at the
+    /// bottom), so the cut moves along; the first track starts at the side start.
     fn set_start(&mut self, i: usize, t: Option<f64>) {
-        self.start_overrides.retain(|k, _| *k != i);
-        if let Some(t) = t {
-            self.start_overrides.insert(i, t);
+        self.start_overrides.remove(&i);
+        let Some(t) = t else { return };
+        if i == 0 {
+            self.side_start = t;
+        } else if let Some(c) = self.cuts.get_mut(i - 1) {
+            c.pos = t;
+            c.gap_start = c.gap_start.min(t);
         }
     }
 
@@ -917,7 +938,8 @@ impl SlicerApp {
             _ => folder,
         };
         let format = self.format;
-        let names: Vec<String> = slices.iter().enumerate().map(|(i, s)| export::named_slice(i, s, tags[i].as_ref(), format)).collect();
+        let ext = format.ext(a.path.as_deref());
+        let names: Vec<String> = slices.iter().enumerate().map(|(i, s)| export::named_slice(i, s, tags[i].as_ref(), &ext)).collect();
         let existing: Vec<String> = names
             .iter()
             .map(|n| folder.join(n))
@@ -1123,7 +1145,10 @@ impl SlicerApp {
         }
         if let Some(an) = &self.analysis {
             ui.add_space(6.0);
-            let sure = self.cuts.iter().filter(|c| !c.manual && c.confidence >= 0.6).count();
+            // Counted per track (how sure its start is), so the numbers add up to the track
+            // count. The first track starts after the lead-in groove or at the file start;
+            // neither is a guess.
+            let sure = 1 + self.cuts.iter().filter(|c| !c.manual && c.confidence >= 0.6).count();
             let unsure = self.cuts.iter().filter(|c| !c.manual && c.confidence < 0.6).count();
             let manual = self.cuts.iter().filter(|c| c.manual).count();
             ui.label(RichText::new(format!("{} tracks", self.cuts.len() + 1)).strong().size(16.0));
@@ -1183,9 +1208,13 @@ impl SlicerApp {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.format, Format::Flac, "FLAC");
                 ui.selectable_value(&mut self.format, Format::Wav, "WAV");
-                if let Some(a) = &self.audio {
-                    ui.label(RichText::new(format!("{} bit", a.export_bits())).weak());
-                }
+                let src_ext = self.audio.as_ref().and_then(|a| a.path.as_deref()).and_then(|p| p.extension()).map(|e| e.to_string_lossy().to_ascii_uppercase());
+                let orig = match &src_ext {
+                    Some(e) => format!("Original ({e})"),
+                    None => "Original".into(),
+                };
+                ui.selectable_value(&mut self.format, Format::Copy, orig)
+                    .on_hover_text("Cuts the source file without re-encoding, like LosslessCut: same format, same quality, no conversion.");
             });
             ui.end_row();
             ui.label("Target folder");
@@ -1204,15 +1233,47 @@ impl SlicerApp {
             });
             ui.end_row();
         });
-        ui.checkbox(&mut self.fades, "Mini fade at the cuts (10 ms)")
-            .on_hover_text("Prevents audible clicks right at the cut.");
+        let src = self.audio.as_ref().and_then(|a| a.path.clone());
+        match self.format {
+            Format::Copy => {
+                ui.label(
+                    RichText::new("No re-encoding: no quality loss and no fades. Cuts snap to the format's frame grid (a few milliseconds for MP3, AAC and Opus).")
+                        .weak(),
+                );
+                if self.ffmpeg.is_none() {
+                    ui.colored_label(WEAK, "Needs ffmpeg, which was not found.");
+                    if ui.small_button("Choose ffmpeg.exe …").clicked() {
+                        if let Some(p) = rfd::FileDialog::new().add_filter("ffmpeg", &["exe"]).pick_file() {
+                            crate::ffmpeg::remember(&p);
+                            self.ffmpeg = crate::ffmpeg::find();
+                        }
+                    }
+                }
+                if self.audio.is_some() && src.is_none() {
+                    ui.colored_label(WEAK, "The demo side has no file to cut.");
+                }
+            }
+            _ => {
+                if let Some(a) = &self.audio {
+                    ui.label(RichText::new(format!("{} bit", a.export_bits())).weak());
+                }
+                if is_lossy(src.as_deref()) {
+                    ui.label(
+                        RichText::new("The source is lossy: FLAC/WAV keep its sound exactly but make much bigger files. \"Original\" cuts it without re-encoding.")
+                            .color(UNSURE),
+                    );
+                }
+                ui.checkbox(&mut self.fades, "Mini fade at the cuts (10 ms)")
+                    .on_hover_text("Prevents audible clicks right at the cut.");
+            }
+        }
         ui.add_space(4.0);
         let busy = self.export_job.is_some();
         let n = self.cuts.len() + 1;
         if ui
             .add_enabled(
-                self.audio.is_some() && !busy,
-                egui::Button::new(RichText::new(format!("Save {n} tracks as {}", if self.format == Format::Flac { "FLAC" } else { "WAV" })).strong())
+                self.audio.is_some() && !busy && (self.format != Format::Copy || (self.ffmpeg.is_some() && src.is_some())),
+                egui::Button::new(RichText::new(format!("Save {n} tracks as {}", self.format.ext(src.as_deref()).to_ascii_uppercase())).strong())
                     .min_size(Vec2::new(ui.available_width(), 28.0)),
             )
             .clicked()
@@ -1234,7 +1295,7 @@ impl SlicerApp {
                 self.load_names_from_side();
             }
             ui.label(
-                RichText::new("Drag start/end in the picture or the table, or type them · Double-click = set a cut · Right-click on a cut = remove · Mouse wheel = zoom")
+                RichText::new("Drag the blue start flag or the orange end flag at the top, or type the times · Double-click in a track = split it · Right-click a start flag = join with the track before · Mouse wheel = zoom")
                     .small()
                     .weak(),
             );
@@ -1247,7 +1308,7 @@ impl SlicerApp {
         let mut set_end: Option<(usize, f64)> = None;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             egui::Grid::new("tracks").striped(true).num_columns(8).spacing([14.0, 4.0]).show(ui, |ui| {
-                for h in ["#", "Title", "Start", "End", "Length", "Cut before", "", ""] {
+                for h in ["#", "Title", "Start", "End", "Length", "Start found", "", ""] {
                     ui.label(RichText::new(h).strong());
                 }
                 ui.end_row();
@@ -1269,13 +1330,21 @@ impl SlicerApp {
                     }
                     ui.label(RichText::new(fmt_time(e - s)).monospace());
                     if i == 0 {
-                        ui.label(RichText::new("Start of side").weak());
+                        let (text, tip) = if *s > 0.05 {
+                            (
+                                format!("after lead-in ({})", fmt_time_short(*s, 1.0)),
+                                "The groove before the music (lead-in) was found; the track starts where the music begins.",
+                            )
+                        } else {
+                            ("at file start".to_string(), "The file starts with the music (no lead-in groove in the file).")
+                        };
+                        ui.label(RichText::new(text).color(SURE)).on_hover_text(tip);
                     } else {
                         let c = &self.cuts[i - 1];
                         let text = if c.manual {
                             "by hand".to_string()
                         } else {
-                            format!("{} ({:.0} %)", if c.confidence >= 0.6 { "sure" } else { "check" }, c.confidence * 100.0)
+                            format!("{} ({:.0} %)", if c.confidence >= 0.6 { "after pause" } else { "check pause" }, c.confidence * 100.0)
                         };
                         let selected = self.selected == Some(i - 1);
                         let r = ui.selectable_label(selected, RichText::new(format!("{text}")).color(Self::cut_color(c)));
@@ -1391,11 +1460,6 @@ impl SlicerApp {
                 let tint = if i % 2 == 0 { Color32::from_rgba_unmultiplied(86, 190, 196, 14) } else { Color32::from_rgba_unmultiplied(240, 165, 64, 12) };
                 painter.rect_filled(Rect::from_x_y_ranges(a..=b, wave.y_range()), 0.0, tint);
             }
-            let lx = x_of(*s).max(wave.left());
-            if lx < wave.right() - 20.0 && x_of(*e) > wave.left() + 10.0 {
-                let label = format!("{:02} {}", i + 1, self.titles.get(i).map(String::as_str).unwrap_or(""));
-                painter.text(Pos2::new(lx + 6.0, wave.top() + 4.0), Align2::LEFT_TOP, label, FontId::proportional(13.0), Color32::from_gray(200));
-            }
         }
         let shade = Color32::from_rgba_unmultiplied(0, 0, 0, 120);
         let mut outside = vec![(0.0, self.side_start), (self.side_end, dur)];
@@ -1437,23 +1501,42 @@ impl SlicerApp {
             .iter()
             .enumerate()
             .flat_map(|(i, r)| [(Handle::Start(i), r.0), (Handle::End(i), r.1)])
-            .chain(self.cuts.iter().enumerate().map(|(i, c)| (Handle::Cut(i), c.pos)))
             .collect();
-        let near = |x: f32| -> Option<Handle> {
+        // The flags are handles too: start flags hang right of their line, end flags left,
+        // cut flags sit at the bottom, so close markers can each be grabbed by their flag.
+        let flag_rect = |h: Handle, t: f64| -> Rect {
+            let x = x_of(t);
+            match h {
+                Handle::Start(_) => Rect::from_min_size(Pos2::new(x, wave.top() + 2.0), Vec2::new(FLAG_W, 16.0)),
+                Handle::End(_) => Rect::from_min_size(Pos2::new(x - FLAG_W, wave.top() + 2.0), Vec2::new(FLAG_W, 16.0)),
+            }
+        };
+        let near = |p: Pos2| -> Option<Handle> {
+            if let Some((h, _)) = handles.iter().rev().find(|(h, t)| flag_rect(*h, *t).expand(2.0).contains(p)) {
+                return Some(*h);
+            }
             handles
                 .iter()
-                .map(|(h, t)| (*h, (x_of(*t) - x).abs()))
+                .map(|(h, t)| (*h, (x_of(*t) - p.x).abs()))
                 .filter(|(_, d)| *d <= 6.0)
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 .map(|(h, _)| h)
         };
-        let hover = resp.hover_pos().and_then(|p| near(p.x));
+        let hover = resp.hover_pos().and_then(near);
+        if let Some(h) = hover {
+            let tip = match h {
+                Handle::Start(0) => "Start of track 01 – drag to move".to_string(),
+                Handle::Start(i) => format!("Start of track {:02} – drag to move, right-click to join it with track {:02}", i + 1, i),
+                Handle::End(i) => format!("End of track {:02} – drag to move", i + 1),
+            };
+            resp.clone().on_hover_text_at_pointer(tip);
+        }
         if hover.is_some() || matches!(self.drag, Some(Drag::Handle(_))) {
             ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
         }
         if resp.drag_started() {
             if let Some(p) = resp.interact_pointer_pos() {
-                self.drag = Some(match near(p.x) {
+                self.drag = Some(match near(p) {
                     Some(h) => Drag::Handle(h),
                     None => Drag::Pan { view_start: self.view_start, x: p.x },
                 });
@@ -1484,18 +1567,6 @@ impl SlicerApp {
                         self.selected = Some(i.saturating_sub(1));
                         self.edited = true;
                     }
-                    Drag::Handle(Handle::Cut(i)) => {
-                        let lo = if i == 0 { self.side_start } else { self.cuts[i - 1].pos } + 0.5;
-                        let hi = self.cuts.get(i + 1).map(|c| c.pos).unwrap_or(self.side_end) - 0.5;
-                        if lo < hi {
-                            let c = &mut self.cuts[i];
-                            let gap = c.pos - c.gap_start;
-                            c.pos = t.clamp(lo, hi);
-                            c.gap_start = (c.pos - gap).max(lo - 0.5);
-                            self.selected = Some(i);
-                            self.edited = true;
-                        }
-                    }
                 }
             }
         }
@@ -1508,8 +1579,7 @@ impl SlicerApp {
             }
         } else if resp.clicked() {
             if let Some(p) = resp.interact_pointer_pos() {
-                match near(p.x) {
-                    Some(Handle::Cut(i)) => self.selected = Some(i),
+                match near(p) {
                     Some(Handle::Start(i)) | Some(Handle::End(i)) => {
                         self.selected = Some(i.saturating_sub(1));
                         self.player.seek(self.slices()[i.min(self.slices().len() - 1)].0);
@@ -1527,8 +1597,11 @@ impl SlicerApp {
             }
         }
         if resp.secondary_clicked() {
-            if let Some(Handle::Cut(i)) = resp.interact_pointer_pos().and_then(|p| near(p.x)) {
-                self.remove_cut(i);
+            // Right-click on a track start joins the track with the one before it.
+            if let Some(Handle::Start(i)) = resp.interact_pointer_pos().and_then(near) {
+                if i > 0 {
+                    self.remove_cut(i - 1);
+                }
             }
         }
         if resp.hovered() {
@@ -1560,25 +1633,32 @@ impl SlicerApp {
                 let sel = hover == Some(h) || (self.selected == Some(i) && h == Handle::Start(i));
                 let w = if sel { 3.0 } else { 2.0 };
                 painter.line_segment([Pos2::new(x, wave.top()), Pos2::new(x, level.bottom())], Stroke::new(w, col));
-                let flag = Rect::from_min_size(Pos2::new(if dir > 0.0 { x } else { x - 46.0 }, wave.top() + 2.0), Vec2::new(46.0, 16.0));
+                let flag = Rect::from_min_size(Pos2::new(if dir > 0.0 { x } else { x - FLAG_W }, wave.top() + 2.0), Vec2::new(FLAG_W, 16.0));
                 painter.rect_filled(flag, 3.0, col);
+                if hover == Some(h) {
+                    painter.rect_stroke(flag.expand(1.0), 3.0, Stroke::new(1.5, Color32::WHITE), StrokeKind::Outside);
+                }
                 painter.text(flag.center(), Align2::CENTER_CENTER, format!("{}{}", if dir > 0.0 { "▶ " } else { "◀ " }, fmt_time(t)), FontId::monospace(10.0), Color32::BLACK);
             }
         }
-        for (i, c) in self.cuts.iter().enumerate() {
-            let x = x_of(c.pos);
-            if !(wave.left()..=wave.right()).contains(&x) {
-                continue;
+        // Drawn after the spectrogram so it stays readable.
+        for (i, (s, e)) in slices.iter().enumerate() {
+            // Track number and title at the bottom of its region; the number's colour says
+            // how sure the pause before it is (green sure, yellow check, blue by hand).
+            let lx = x_of(*s).max(wave.left());
+            if lx < wave.right() - 30.0 && x_of(*e) > wave.left() + 10.0 {
+                let col = if i == 0 { SURE } else { self.cuts.get(i - 1).map(Self::cut_color).unwrap_or(SURE) };
+                let badge = Rect::from_min_size(Pos2::new(lx + 4.0, wave.bottom() - 20.0), Vec2::new(22.0, 18.0));
+                painter.rect_filled(badge, 3.0, col);
+                painter.text(badge.center(), Align2::CENTER_CENTER, format!("{:02}", i + 1), FontId::monospace(11.0), Color32::BLACK);
+                let title = self.titles.get(i).map(String::as_str).unwrap_or("");
+                let room = (x_of(*e).min(wave.right()) - badge.right() - 10.0).max(0.0);
+                let max_chars = (room / 7.0) as usize;
+                if max_chars >= 4 {
+                    let shown: String = if title.chars().count() > max_chars { title.chars().take(max_chars - 1).chain(['…']).collect() } else { title.to_string() };
+                    painter.text(Pos2::new(badge.right() + 5.0, badge.center().y), Align2::LEFT_CENTER, shown, FontId::proportional(12.0), Color32::from_gray(210));
+                }
             }
-            let col = Self::cut_color(c);
-            let sel = self.selected == Some(i) || hover == Some(Handle::Cut(i));
-            painter.line_segment([Pos2::new(x, wave.top()), Pos2::new(x, level.bottom())], Stroke::new(if sel { 3.0 } else { 2.0 }, col));
-            let flag = Rect::from_min_size(Pos2::new(x - 11.0, wave.bottom() - 20.0), Vec2::new(22.0, 18.0));
-            painter.rect_filled(flag, 3.0, col);
-            if sel {
-                painter.rect_stroke(flag.expand(2.0), 4.0, Stroke::new(1.5, Color32::WHITE), StrokeKind::Outside);
-            }
-            painter.text(flag.center(), Align2::CENTER_CENTER, format!("{:02}", i + 2), FontId::monospace(11.0), Color32::BLACK);
         }
         let ph = self.player.position();
         let x = x_of(ph);
@@ -1589,7 +1669,7 @@ impl SlicerApp {
             let t = t_of(p.x);
             painter.text(Pos2::new(p.x + 8.0, level.top() + 4.0), Align2::LEFT_TOP, fmt_time(t), FontId::monospace(11.0), Color32::from_gray(200));
         }
-        painter.text(Pos2::new(level.left() + 6.0, level.bottom() - 4.0), Align2::LEFT_BOTTOM, "Level (click-proof)", FontId::proportional(11.0), Color32::from_gray(140));
+        painter.text(Pos2::new(level.right() - 6.0, level.bottom() - 4.0), Align2::RIGHT_BOTTOM, "Level (click-proof)", FontId::proportional(11.0), Color32::from_gray(140));
     }
 
     /// The spectrogram in the wave lane as one image (not single cells, which would be
@@ -1885,4 +1965,11 @@ fn fmt_time_short(t: f64, step: f64) -> String {
         let s = t.round() as u64;
         format!("{}:{:02}", s / 60, s % 60)
     }
+}
+
+/// Lossy formats by file extension.
+fn is_lossy(path: Option<&Path>) -> bool {
+    path.and_then(|p| p.extension())
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .is_some_and(|e| matches!(e.as_str(), "mp3" | "m4a" | "aac" | "mp4" | "ogg" | "oga" | "opus" | "wma" | "mka" | "webm"))
 }

@@ -193,9 +193,57 @@ pub fn analyse(a: &AudioData) -> Analysis {
     // Stretches muted to digital silence (by a click repair, or before the needle drop)
     // are not the groove noise the pauses sit in.
     let audible: Vec<f32> = db.iter().copied().filter(|&v| v > SILENT_DB).collect();
-    let floor_db = percentile(if audible.len() > db.len() / 10 { &audible } else { &db }, 0.02);
+    let floor_db = noise_floor(&db, if audible.len() > db.len() / 10 { &audible } else { &db });
     let music_db = percentile(&db, 0.60).max(floor_db + 6.0);
     Analysis { db, floor_db, music_db }
+}
+
+/// Number of stretches of at least `min_len` frames at or below `lim`, ignoring the first
+/// and last 10 s (needle drop, lead-in and run-out are not pauses between tracks).
+fn interior_runs(db: &[f32], lim: f32, min_len: usize) -> usize {
+    let edge = (10.0 / HOP_S) as usize;
+    if db.len() <= 2 * edge {
+        return 0;
+    }
+    let mut runs = 0;
+    let mut len = 0;
+    for &v in &db[edge..db.len() - edge] {
+        if v <= lim {
+            len += 1;
+        } else {
+            if len >= min_len {
+                runs += 1;
+            }
+            len = 0;
+        }
+    }
+    runs + usize::from(len >= min_len)
+}
+
+/// The level of the pauses. Usually the quietest 2 % of the side; but when the pauses are
+/// short against a long side (a loud, compressed transfer with brief gaps), they are far
+/// fewer than 2 %, and that percentile lands in quiet music instead. So a clearly lower
+/// level counts as the floor when the side really pauses there again and again.
+fn noise_floor(db: &[f32], audible: &[f32]) -> f32 {
+    let base = percentile(audible, 0.02);
+    // A normal side has its pauses 30 dB and more below the music; within 20 dB the
+    // percentile sits in the music, not in a pause.
+    if percentile(db, 0.60) - base >= 20.0 {
+        return base;
+    }
+    let mut floor = base;
+    for p in [0.01, 0.005, 0.0025, 0.001] {
+        let cand = percentile(audible, p);
+        // At least three pauses of 0.3 s down there, between the tracks.
+        if interior_runs(db, cand + 3.0, 30) >= 3 {
+            floor = cand;
+        } else {
+            break;
+        }
+    }
+    // Only a separate, much quieter level is a different floor; a dB or two lower is the
+    // same groove noise.
+    if floor < base - 6.0 { floor } else { base }
 }
 
 /// Below this the level is digital silence, not groove noise.
@@ -332,7 +380,9 @@ pub fn place(d: &Detection, duration: f64, s: &Settings) -> (f64, f64, Vec<Place
         .gaps
         .iter()
         .map(|g| Placed {
-            pos: (g.onset - s.pre_roll as f64).max(g.tail_end),
+            // On a short pause the pre-roll takes at most a third of it, so a pause is
+            // left between the tracks.
+            pos: (g.onset - (s.pre_roll as f64).min((g.onset - g.tail_end) * 0.35)).max(g.tail_end),
             gap_start: g.tail_end,
             confidence: g.confidence,
         })
@@ -345,7 +395,9 @@ pub fn regions(side_start: f64, side_end: f64, cuts: &[(f64, f64)], s: &Settings
     let mut out = Vec::with_capacity(cuts.len() + 1);
     let mut start = side_start;
     for &(pos, gap_start) in cuts {
-        let end = if s.gapless { pos } else { (gap_start + s.post_roll as f64).min(pos) };
+        // Same for the post-roll: at most half of what the pre-roll left of the pause.
+        let post = (s.post_roll as f64).min((pos - gap_start).max(0.0) * 0.5);
+        let end = if s.gapless { pos } else { (gap_start + post).min(pos) };
         out.push((start, end.max(start)));
         start = pos;
     }
@@ -438,6 +490,29 @@ pub fn detect(an: &Analysis, duration: f64, s: &Settings) -> Detection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A loud, compressed transfer: quiet passages in the music (-33 dB) take more than
+    /// 2 % of the side, the eleven real pauses (-62 dB, 0.8 s each) less. The floor must
+    /// be the pauses, or the quiet passages become cuts.
+    #[test]
+    fn short_deep_pauses_set_the_floor() {
+        let track = 15_000; // 150 s
+        let mut db = Vec::new();
+        for t in 0..12 {
+            for i in 0..track {
+                // Music around -21 dB with a 3 s quiet passage every 30 s.
+                db.push(if i % 3000 < 300 { -33.0 } else { -21.0 + (i % 7) as f32 });
+            }
+            if t < 11 {
+                db.extend(std::iter::repeat_n(-62.0, 80));
+            }
+        }
+        let floor = noise_floor(&db, &db);
+        assert!(floor < -55.0, "floor {floor}");
+        // A normal side (groove noise 30 dB and more below the music) keeps the plain 2 % floor.
+        let normal: Vec<f32> = db.iter().map(|&v| if v == -33.0 { -60.0 } else { v }).collect();
+        assert!((noise_floor(&normal, &normal) - percentile(&normal, 0.02)).abs() < 1e-6);
+    }
 
     /// The demo side's real track bounds (see `audio::demo`).
     fn truth() -> Vec<(f64, f64)> {
