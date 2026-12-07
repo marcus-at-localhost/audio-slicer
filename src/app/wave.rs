@@ -160,22 +160,37 @@ impl SlicerApp {
                         let slices = self.slices();
                         let my_end = slices.get(i).map(|r| r.1).unwrap_or(self.side_end);
                         let prev_end = if i == 0 { 0.0 } else { slices.get(i - 1).map(|r| r.1).unwrap_or(0.0) };
-                        self.set_start(i, Some(t.max(prev_end).min(my_end - 0.2).max(0.0)));
+                        let t = t.max(prev_end).min(my_end - 0.2).max(0.0);
+                        // Only a real move counts as an edit; the step is recorded when
+                        // the drag ends (one Undo per drag).
+                        if slices.get(i).map(|r| r.0) != Some(t) {
+                            self.set_start(i, Some(t));
+                            self.edited = true;
+                        }
                         self.select_track(Some(i), false);
-                        self.edited = true;
                     }
                     Drag::Handle(Handle::End(i)) => {
                         let slices = self.slices();
                         let my_start = slices.get(i).map(|r| r.0).unwrap_or(self.side_start);
                         let next_start = slices.get(i + 1).map(|r| r.0).unwrap_or(dur);
-                        self.set_end(i, Some(t.min(next_start).max(my_start + 0.2)));
+                        let t = t.min(next_start).max(my_start + 0.2);
+                        if slices.get(i).map(|r| r.1) != Some(t) {
+                            self.set_end(i, Some(t));
+                            self.edited = true;
+                        }
                         self.select_track(Some(i), false);
-                        self.edited = true;
                     }
                 }
             }
         }
         if resp.drag_stopped() {
+            if let Some(Drag::Handle(h)) = self.drag {
+                let label = match h {
+                    Handle::Start(i) => format!("Start flag of track {:02} moved", i + 1),
+                    Handle::End(i) => format!("End flag of track {:02} moved", i + 1),
+                };
+                self.record_drag(label);
+            }
             self.drag = None;
         }
         if resp.double_clicked() {

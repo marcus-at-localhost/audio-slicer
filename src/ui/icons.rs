@@ -51,6 +51,8 @@ pub const PLAY_CIRCLE: &str = "\u{E080}"; // circle-play
 pub const PLUS: &str = "\u{E13D}"; // plus
 pub const MINUS: &str = "\u{E11C}"; // minus
 pub const CHART: &str = "\u{E4D3}"; // chart-area
+pub const UNDO: &str = "\u{E2A1}"; // undo-2
+pub const REDO_STEP: &str = "\u{E2A0}"; // redo-2
 
 /// An icon followed by its visible label, as one text.
 pub fn label(icon: &str, text: &str) -> String {

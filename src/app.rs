@@ -6,6 +6,7 @@
 mod panels;
 mod wave;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -15,6 +16,7 @@ use crate::audio::{self, AudioData};
 use crate::detect::{self, Analysis, Settings};
 use crate::discogs;
 use crate::export::{self, Format, Slice};
+use crate::history::History;
 use crate::player::Player;
 use crate::ui::widgets::Tone;
 
@@ -203,7 +205,7 @@ impl Spectro {
 
 type LoadSlot = Arc<Mutex<Option<Result<Loaded, String>>>>;
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Cut {
     /// Where the next track starts.
     pos: f64,
@@ -211,6 +213,28 @@ struct Cut {
     gap_start: f64,
     confidence: f32,
     manual: bool,
+}
+
+/// Label of the history step made when the detection runs on its own because a
+/// setting changed; such steps are coalesced, so one slider drag is one step.
+const AUTO_DETECT: &str = "Detection settings changed";
+
+/// Everything Undo restores: the cut list with its titles, whether it was edited
+/// by hand, and the detection settings and threshold that produced it.
+#[derive(Clone, PartialEq)]
+struct Doc {
+    cuts: Vec<Cut>,
+    start_overrides: BTreeMap<usize, f64>,
+    end_overrides: BTreeMap<usize, f64>,
+    side_start: f64,
+    side_end: f64,
+    titles: Vec<String>,
+    album: String,
+    edited: bool,
+    settings: Settings,
+    applied: Settings,
+    threshold_db: f32,
+    detect_note: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -271,6 +295,8 @@ pub struct SlicerApp {
     start_overrides: std::collections::BTreeMap<usize, f64>,
     /// Hand-moved end markers per track (track index -> time).
     end_overrides: std::collections::BTreeMap<usize, f64>,
+    /// Every state of the cut list since the side was loaded (Undo / Redo).
+    history: History<Doc>,
     titles: Vec<String>,
     album: String,
     edited: bool,
@@ -361,6 +387,7 @@ impl SlicerApp {
             cuts: Vec::new(),
             start_overrides: Default::default(),
             end_overrides: Default::default(),
+            history: History::new(),
             titles: Vec::new(),
             album: String::new(),
             edited: false,
@@ -440,10 +467,19 @@ impl SlicerApp {
         let loaded = Loaded { peaks: Peaks::build(&a), analysis: detect::analyse(&a), spectro, audio: a };
         self.set_loaded(loaded);
         self.settings.track_count = 5;
-        self.redetect();
+        self.redetect("Detected again");
         self.player.seek(41.3);
         if !has("none") {
             self.selected = Some(2);
+        }
+        if has("history") {
+            // A moved start flag, taken back: the status bar says so and both
+            // toolbar steps are available.
+            let s = self.slices().get(2).map(|r| r.0).unwrap_or(41.3);
+            self.set_start(2, Some(s + 0.4));
+            self.edited = true;
+            self.record("Start flag of track 03 moved");
+            self.undo();
         }
         if has("detection") {
             self.open_detect = true;
@@ -538,7 +574,7 @@ impl SlicerApp {
         self.peaks = Some(l.peaks);
         self.analysis = Some(l.analysis);
         self.spectro = Some(Arc::new(l.spectro));
-        self.redetect();
+        self.redetect("Detected");
         // The file's facts stand on the right of the status bar; this says what was found.
         let tracks = self.cuts.len() + 1;
         let (_, unsure, _) = self.track_counts();
@@ -555,6 +591,8 @@ impl SlicerApp {
                 }
             }
         }
+        // The history belongs to this side: the state as loaded is the first one.
+        self.history.reset(self.doc());
     }
 
     fn poll_jobs(&mut self) {
@@ -595,8 +633,9 @@ impl SlicerApp {
         }
     }
 
-    /// Detects again when a detection setting changed, unless that would discard
-    /// hand edits; then "Detect again" is offered instead.
+    /// Detects again when a detection setting changed, unless that would replace
+    /// hand edits; then "Detect again" is offered instead. (Undo brings replaced
+    /// edits back, but they should not vanish behind a slider.)
     fn sync_detection(&mut self) {
         let mut want = self.settings.clone();
         want.gapless = self.applied.gapless;
@@ -605,14 +644,15 @@ impl SlicerApp {
             if self.edited {
                 self.settings_pending = true;
             } else {
-                self.redetect();
+                self.redetect(AUTO_DETECT);
             }
         }
     }
 
     // ------------------------------------------------------------------ detection
 
-    fn redetect(&mut self) {
+    /// Finds the pauses again; `why` names the step in the history.
+    fn redetect(&mut self, why: &str) {
         let (Some(a), Some(an)) = (&self.audio, &self.analysis) else { return };
         let d = detect::detect(an, a.duration(), &self.settings);
         let (start, end, cuts) = detect::place(&d, a.duration(), &self.settings);
@@ -631,6 +671,12 @@ impl SlicerApp {
         self.end_overrides.clear();
         self.fit_titles();
         self.apply_discogs_titles();
+        let doc = self.doc();
+        if why == AUTO_DETECT {
+            self.history.coalesce(doc, why);
+        } else {
+            self.history.commit(doc, why);
+        }
     }
 
     // ------------------------------------------------------------------ Discogs
@@ -670,6 +716,7 @@ impl SlicerApp {
             release,
         });
         self.apply_discogs_titles();
+        self.record("Titles from Discogs");
     }
 
     /// Track titles of the chosen side into the track table, the album into "Artist - Album".
@@ -758,6 +805,79 @@ impl SlicerApp {
         }
     }
 
+    // ------------------------------------------------------------------ undo / redo
+
+    /// The cut list as it is now: what a history step saves.
+    fn doc(&self) -> Doc {
+        Doc {
+            cuts: self.cuts.clone(),
+            start_overrides: self.start_overrides.clone(),
+            end_overrides: self.end_overrides.clone(),
+            side_start: self.side_start,
+            side_end: self.side_end,
+            titles: self.titles.clone(),
+            album: self.album.clone(),
+            edited: self.edited,
+            settings: self.settings.clone(),
+            applied: self.applied.clone(),
+            threshold_db: self.threshold_db,
+            detect_note: self.detect_note.clone(),
+        }
+    }
+
+    fn restore(&mut self, d: &Doc) {
+        self.cuts = d.cuts.clone();
+        self.start_overrides = d.start_overrides.clone();
+        self.end_overrides = d.end_overrides.clone();
+        self.side_start = d.side_start;
+        self.side_end = d.side_end;
+        self.titles = d.titles.clone();
+        self.album = d.album.clone();
+        self.edited = d.edited;
+        self.settings = d.settings.clone();
+        self.applied = d.applied.clone();
+        self.threshold_db = d.threshold_db;
+        self.detect_note = d.detect_note.clone();
+        self.selected = self.selected.filter(|i| *i <= self.cuts.len());
+    }
+
+    /// Records the cut list as a new step (nothing happens when it did not change).
+    fn record(&mut self, label: impl Into<String>) {
+        let doc = self.doc();
+        self.history.commit(doc, label);
+    }
+
+    /// Records a step after a flag was dragged. Dragging a flag and putting it
+    /// back where it was is no step; only "edited" would differ then, so that flag
+    /// goes back to the value before the drag.
+    fn record_drag(&mut self, label: impl Into<String>) {
+        let mut doc = self.doc();
+        if let Some(cur) = self.history.current() {
+            doc.edited = cur.edited;
+            if doc == *cur {
+                self.edited = cur.edited;
+                return;
+            }
+        }
+        self.history.commit(doc, label);
+    }
+
+    fn undo(&mut self) {
+        let step = self.history.undo().map(|(d, l)| (d.clone(), l.to_owned()));
+        if let Some((d, label)) = step {
+            self.restore(&d);
+            self.status = format!("Undone: {label}");
+        }
+    }
+
+    fn redo(&mut self) {
+        let step = self.history.redo().map(|(d, l)| (d.clone(), l.to_owned()));
+        if let Some((d, label)) = step {
+            self.restore(&d);
+            self.status = format!("Redone: {label}");
+        }
+    }
+
     fn add_cut(&mut self, t: f64) {
         if t <= self.side_start + 0.2 || t >= self.side_end - 0.2 {
             return;
@@ -775,6 +895,7 @@ impl SlicerApp {
         self.renumber_placeholders();
         self.edited = true;
         self.selected = Some(idx + 1);
+        self.record(format!("Split at {}", fmt_time(t)));
     }
 
     /// Track indices >= `from` move up (insert) or down (remove) in both override maps.
@@ -813,6 +934,7 @@ impl SlicerApp {
             self.edited = true;
             // The joined track stays selected.
             self.selected = Some(i);
+            self.record(format!("Tracks {:02} and {:02} joined", i + 1, i + 2));
         }
     }
 
@@ -835,6 +957,7 @@ impl SlicerApp {
                 let n = names.len().min(self.titles.len());
                 self.titles[..n].clone_from_slice(&names[..n]);
                 self.status = format!("{} track names taken from {}", n, p.display());
+                self.record("Track names from file");
             }
             Err(e) => self.status = format!("No track names read: {e}"),
         }
@@ -1066,6 +1189,7 @@ impl SlicerApp {
             let t = t.max(prev_end).min(r.1 - 0.2).max(0.0);
             self.set_start(i, Some(t));
             self.edited = true;
+            self.record(format!("Start of track {:02} set to {}", i + 1, fmt_time(t)));
         }
     }
 
@@ -1081,6 +1205,7 @@ impl SlicerApp {
             let t = t.min(next_start).max(r.0 + 0.2);
             self.set_end(i, Some(t));
             self.edited = true;
+            self.record(format!("End of track {:02} set to {}", i + 1, fmt_time(t)));
         }
     }
 
@@ -1100,7 +1225,8 @@ impl SlicerApp {
         if self.audio.is_none() || ctx.memory(|m| m.focused().is_some()) {
             return;
         }
-        let (space, del, m, home, up, down, esc) = ctx.input(|i| {
+        let (space, del, m, home, up, down, esc, undo, redo) = ctx.input(|i| {
+            let z = i.key_pressed(egui::Key::Z);
             (
                 i.key_pressed(egui::Key::Space),
                 i.key_pressed(egui::Key::Delete),
@@ -1109,8 +1235,17 @@ impl SlicerApp {
                 i.key_pressed(egui::Key::ArrowUp),
                 i.key_pressed(egui::Key::ArrowDown),
                 i.key_pressed(egui::Key::Escape),
+                // Ctrl+Z goes back, Ctrl+Y or Ctrl+Shift+Z forward (Cmd on a Mac).
+                i.modifiers.ctrl && z && !i.modifiers.shift,
+                i.modifiers.ctrl && (i.key_pressed(egui::Key::Y) || (z && i.modifiers.shift)),
             )
         });
+        if undo {
+            self.undo();
+        }
+        if redo {
+            self.redo();
+        }
         if space {
             self.player.toggle();
         }
@@ -1137,7 +1272,16 @@ impl SlicerApp {
             self.scroll_table_to = Some(i);
         }
         if esc {
-            self.selected = None;
+            if self.drag.is_some() {
+                // A dragged flag goes back to where it was before the drag.
+                let back = self.history.current().cloned();
+                self.drag = None;
+                if let Some(d) = back {
+                    self.restore(&d);
+                }
+            } else {
+                self.selected = None;
+            }
         }
     }
 
@@ -1267,6 +1411,8 @@ fn is_lossy(path: Option<&Path>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::SlicerApp;
+    use crate::{audio, detect};
+    use std::sync::Arc;
 
     #[test]
     fn a_new_window_starts_in_the_both_view_with_the_detection_overlay() {
@@ -1274,5 +1420,139 @@ mod tests {
         // The View menu shows "Both" for every blend strictly between waveform and spectrogram.
         assert!(app.spectro_mix > 0.0 && app.spectro_mix < 1.0, "spectro_mix = {}", app.spectro_mix);
         assert!(app.show_level, "the level curve, threshold and pauses belong to the standard view");
+    }
+
+    /// A window with the analysed demo side, as after loading a file (no window and
+    /// no sound device: nothing is played).
+    fn demo_app() -> SlicerApp {
+        let mut app = SlicerApp::fresh(None);
+        let a = audio::demo();
+        let an = detect::analyse(&a);
+        app.audio = Some(Arc::new(a));
+        app.analysis = Some(an);
+        app.redetect("Detected");
+        app.history.reset(app.doc());
+        app
+    }
+
+    /// A time inside the second track, far from its boundaries.
+    fn inside_second_track(app: &SlicerApp) -> f64 {
+        let (s, e) = app.slices()[1];
+        (s + e) / 2.0
+    }
+
+    #[test]
+    fn a_moved_start_flag_comes_back_with_undo_and_forward_with_redo() {
+        let mut app = demo_app();
+        let before = app.slices()[2].0;
+        assert!(!app.history.can_undo(), "a freshly detected side has nothing to undo");
+        // What a drag of the start flag does: move, then record when the drag ends.
+        app.set_start(2, Some(before + 1.0));
+        app.edited = true;
+        app.record_drag("Start flag of track 03 moved");
+        assert_eq!(app.slices()[2].0, before + 1.0);
+        assert!(app.history.can_undo() && !app.history.can_redo());
+        assert_eq!(app.history.undo_label(), Some("Start flag of track 03 moved"));
+
+        app.undo();
+        assert_eq!(app.slices()[2].0, before, "the flag is where it was");
+        assert!(!app.edited, "nothing is edited any more");
+        assert_eq!(app.status, "Undone: Start flag of track 03 moved");
+        assert!(!app.history.can_undo() && app.history.can_redo());
+        assert_eq!(app.history.redo_label(), Some("Start flag of track 03 moved"));
+
+        app.redo();
+        assert_eq!(app.slices()[2].0, before + 1.0);
+        assert_eq!(app.status, "Redone: Start flag of track 03 moved");
+        app.undo();
+        app.undo();
+        assert!(!app.history.can_undo(), "nothing before the detected state");
+    }
+
+    #[test]
+    fn a_split_and_a_join_are_steps() {
+        let mut app = demo_app();
+        let n = app.cuts.len();
+        app.add_cut(inside_second_track(&app));
+        assert_eq!(app.cuts.len(), n + 1);
+        app.undo();
+        assert_eq!(app.cuts.len(), n, "the split is taken back");
+        app.redo();
+        assert_eq!(app.cuts.len(), n + 1, "and comes back");
+        // The new track is selected: joining it with the previous one removes the cut.
+        let i = app.selected.unwrap();
+        app.join_with_previous(i);
+        assert_eq!(app.cuts.len(), n);
+        assert_eq!(app.history.undo_label(), Some(format!("Tracks {:02} and {:02} joined", i, i + 1).as_str()));
+        app.undo();
+        assert_eq!(app.cuts.len(), n + 1);
+    }
+
+    #[test]
+    fn undo_of_a_new_detection_bring_the_hand_edits_back() {
+        let mut app = demo_app();
+        let n = app.cuts.len();
+        let t = inside_second_track(&app);
+        app.add_cut(t);
+        let old = app.settings.clone();
+        app.settings.sensitivity += 0.1;
+        app.redetect("Detected again");
+        assert_eq!(app.cuts.len(), n, "the detection knows nothing of the hand-set cut");
+        assert!(!app.edited);
+
+        app.undo();
+        assert_eq!(app.cuts.len(), n + 1, "the hand-set cut is back");
+        assert_eq!(app.cuts.iter().find(|c| c.manual).map(|c| c.pos), Some(t));
+        assert!(app.edited);
+        assert!(app.settings == old, "the settings of that state are back too, so nothing detects again on its own");
+        assert!(app.applied == old);
+        app.redo();
+        assert_eq!(app.cuts.len(), n);
+    }
+
+    #[test]
+    fn many_automatic_detections_from_one_slider_drag_are_one_step() {
+        let mut app = demo_app();
+        let before = app.slices().iter().map(|r| r.0).collect::<Vec<_>>();
+        app.settings.min_gap += 0.3;
+        app.sync_detection();
+        app.settings.min_gap += 0.3;
+        app.sync_detection();
+        app.settings.min_gap += 0.3;
+        app.sync_detection();
+        app.undo();
+        assert_eq!(app.slices().iter().map(|r| r.0).collect::<Vec<_>>(), before, "one undo goes back to before the slider");
+        assert!(!app.history.can_undo());
+    }
+
+    #[test]
+    fn putting_a_dragged_flag_back_is_no_step() {
+        let mut app = demo_app();
+        let p = app.slices()[2].0;
+        app.set_start(2, Some(p + 0.5));
+        app.edited = true;
+        app.set_start(2, Some(p));
+        app.record_drag("Start flag of track 03 moved");
+        assert!(!app.history.can_undo(), "the flag is where it was");
+        assert!(!app.edited, "and nothing counts as edited");
+    }
+
+    #[test]
+    fn titles_are_steps_too_and_a_change_after_undo_drops_the_redo_steps() {
+        let mut app = demo_app();
+        app.titles[1].push_str(" (live)");
+        app.record("Title of track 02 changed");
+        app.undo();
+        assert!(!app.titles[1].ends_with(" (live)"));
+
+        let n = app.cuts.len();
+        let (s, e) = app.slices()[1];
+        app.add_cut(s + (e - s) * 0.3);
+        app.undo();
+        app.add_cut(s + (e - s) * 0.6);
+        assert!(!app.history.can_redo(), "the undone split gives way to the new one");
+        assert_eq!(app.cuts.len(), n + 1);
+        app.undo();
+        assert_eq!(app.cuts.len(), n);
     }
 }

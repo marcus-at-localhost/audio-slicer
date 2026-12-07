@@ -5,6 +5,7 @@ mod detect;
 mod discogs;
 mod export;
 mod ffmpeg;
+mod history;
 mod player;
 mod ui;
 

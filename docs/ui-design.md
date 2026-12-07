@@ -29,11 +29,12 @@ Preserve the CLI as an independent, supported way to use the same engine.
 ## Layout
 
 - **Toolbar** (stable, 48 px): Open, Demo, transport (jump to the music start, play or
-  pause, position / length), zoom (in, out, fit), the View menu, the inspector toggle
-  and the primary "Save & export" button on the right. Below 1040 logical px the time
-  shows the position only and Fit / View lose their labels (icon with tooltip); below
-  820 px Open and Demo lose theirs too. Nothing is clipped at the 960 px minimum or
-  at 150 % UI zoom.
+  pause, position / length), zoom (in, out, fit), the View menu, Undo and Redo (icon
+  buttons; the tooltip names the step they take back or bring again, disabled with
+  "Nothing to undo yet"), the inspector toggle and the primary "Save & export" button
+  on the right. Below 1040 logical px the time shows the position only and Fit / View
+  lose their labels (icon with tooltip); below 820 px Open and Demo lose theirs too.
+  Nothing is clipped at the 960 px minimum or at 150 % UI zoom.
 - **Workspace**: overview of the whole side with the visible range, time ruler, flag
   strip, waveform lane and track labels underneath; the track table below, resizable
   by dragging the divider between them. The lane's standard view is the View menu's
@@ -96,9 +97,17 @@ Preserve the CLI as an independent, supported way to use the same engine.
 ## Interaction rules
 
 - Shortcuts stay as before and are listed in the table's "Shortcuts" tooltip: Space,
-  Home, M, Delete, Up / Down, Esc. `handle_input` ignores them while a text field has
-  the focus. Keyboard focus is drawn with the accent outline on text fields and the
-  pressed / focused widget stroke on buttons and headers.
+  Home, M, Delete, Up / Down, Esc, and since 2026-12-08 Ctrl+Z (undo) and Ctrl+Y /
+  Ctrl+Shift+Z (redo). `handle_input` ignores them while a text field has the focus.
+  Keyboard focus is drawn with the accent outline on text fields and the pressed /
+  focused widget stroke on buttons and headers.
+- Every change to the cut list is one step of the edit history (`src/history.rs`):
+  a drag of a flag records its step when the drag ends (putting it back is no step),
+  a typed time, a split, a join, a title, a new detection and titles from Discogs or
+  the names file record at once; one slider drag with automatic detections is one
+  step. Undo / redo also restores the detection settings of that state, so nothing
+  detects again on its own afterwards. Esc during a drag puts the flag back.
+  The status bar says "Undone: …" / "Redone: …" with the step's name.
 - Flags have a 62 px grab area and boundary lines a 6 px one, independent of their
   drawn size.
 - Loading, Discogs and export show their progress next to the operation (spinner in the
@@ -120,6 +129,9 @@ Preserve the CLI as an independent, supported way to use the same engine.
 - `src/app.rs` holds the state and operations (loading, detection, boundaries, Discogs,
   export) and the layout skeleton (panels). `src/app/panels.rs` draws toolbar, status
   bar, empty state, inspector and track table; `src/app/wave.rs` the waveform workspace.
+- `src/history.rs` keeps the states of the cut list for Undo / Redo; it is generic
+  and tested on its own, `SlicerApp` saves a `Doc` (cut list, titles, detection
+  settings) in it and records a step after every edit.
 - Decoding, detection, playback, tagging and export stay in their own modules and are
   not changed by presentation work.
 
@@ -134,7 +146,9 @@ these environment variables select other states, without which nothing changes:
 - `VINYL_SLICER_SHOT_STATE` (comma separated): `empty`, `loading`, `error`, `none`
   (no selection), `detection` (detection group open, save group closed; level curve
   and spectrogram on, which is the standard view since 2026-12-07), `export` (export
-  running), `results` (cut list error and finished export),
+  running), `results` (cut list error and finished export), `history` (a start flag
+  moved and undone again: both toolbar steps enabled, the status bar says
+  "Undone: …"),
   `focus` (title field focused; egui paints keyboard focus only in a window that has
   the system focus, which a check window never has, so this state pretends it has).
 

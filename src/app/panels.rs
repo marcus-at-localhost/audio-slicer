@@ -31,7 +31,9 @@ const SHORTCUTS: &str = "Waveform\n\
     Keys (when no text field is active)\n\
     • Space: play / pause · Home: to the music start\n\
     • M: split at the playhead · Delete: join the selected track with the one before\n\
-    • Up / Down: select the previous / next track · Esc: clear the selection";
+    • Ctrl+Z: undo · Ctrl+Y or Ctrl+Shift+Z: redo\n\
+    • Esc while dragging a flag: put it back · Up / Down: select the previous / next track\n\
+    • Esc: clear the selection";
 
 impl SlicerApp {
     // ------------------------------------------------------------------ toolbar
@@ -92,6 +94,29 @@ impl SlicerApp {
                 }
                 self.view_menu(ui, compact);
             });
+
+            // Undo / redo: every change to the cut list is a step (see history.rs).
+            let can_undo = has && self.history.can_undo();
+            let can_redo = has && self.history.can_redo();
+            let undo_tip = self.history.undo_label().map_or_else(|| "Undo (Ctrl+Z)".to_string(), |l| format!("Undo (Ctrl+Z): {l}"));
+            let redo_tip = self.history.redo_label().map_or_else(|| "Redo (Ctrl+Y)".to_string(), |l| format!("Redo (Ctrl+Y): {l}"));
+            let r = ui
+                .add_enabled_ui(can_undo, |ui| w::icon_button(ui, icons::UNDO, "Undo"))
+                .inner
+                .on_hover_text(undo_tip)
+                .on_disabled_hover_text(if has { "Nothing to undo yet" } else { "Open a side first" });
+            if r.clicked() {
+                self.undo();
+            }
+            let r = ui
+                .add_enabled_ui(can_redo, |ui| w::icon_button(ui, icons::REDO_STEP, "Redo"))
+                .inner
+                .on_hover_text(redo_tip)
+                .on_disabled_hover_text("Nothing to redo");
+            if r.clicked() {
+                self.redo();
+            }
+            w::toolbar_divider(ui);
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let r = ui
@@ -302,12 +327,18 @@ impl SlicerApp {
         ui.add_space(space::XS);
 
         let focus_title = std::mem::take(&mut self.focus_title_once);
+        let mut title_edited = false;
         w::property(ui, "Title", None, |ui| {
             let r = ui.add(TextEdit::singleline(&mut self.titles[i]).id(Id::unique("inspector_title")).desired_width(f32::INFINITY));
             if focus_title {
                 r.request_focus();
             }
+            // The title is part of the cut list: one history step when editing ends.
+            title_edited = r.lost_focus();
         });
+        if title_edited {
+            self.record(format!("Title of track {:02} changed", i + 1));
+        }
         let tip = "Type m:ss.cc, h:mm:ss or seconds. Enter applies, Esc cancels.";
         let start = w::property(ui, "Start", Some(tip), |ui| {
             let (_, v) = w::committed_field(ui, Id::unique(("inspector_start", i)), &fmt_time(s), 104.0, true, true);
@@ -408,16 +439,16 @@ impl SlicerApp {
             });
         });
         if self.settings_pending {
-            w::note(ui, Tone::Warning, "Settings changed – Detect again discards your hand edits.");
+            w::note(ui, Tone::Warning, "Settings changed – Detect again replaces the cuts; Undo (Ctrl+Z) brings your hand edits back.");
         }
         ui.horizontal_wrapped(|ui| {
             let r = ui
                 .add_enabled_ui(self.audio.is_some(), |ui| w::button(ui, icons::REDO, "Detect again"))
                 .inner
-                .on_hover_text("Find the pauses again with these settings (discards hand edits)")
+                .on_hover_text("Find the pauses again with these settings. Undo (Ctrl+Z) brings the cuts before it back.")
                 .on_disabled_hover_text("Open a side first");
             if r.clicked() {
-                self.redetect();
+                self.redetect("Detected again");
             }
             if w::button(ui, icons::RESET, "Defaults").on_hover_text("Reset the settings above (the track count stays)").clicked() {
                 let count = self.settings.track_count;
@@ -503,10 +534,12 @@ impl SlicerApp {
         }
         if side_changed {
             self.apply_discogs_titles();
+            self.record("Discogs side changed");
         }
         if clear {
             self.discogs = None;
             self.renumber_placeholders();
+            self.record("Discogs release removed");
         }
         if let Some(n) = self.discogs_side_count() {
             if n != found {
@@ -531,7 +564,7 @@ impl SlicerApp {
         }
         if let Some(n) = set_count {
             self.settings.track_count = n as u32;
-            self.redetect();
+            self.redetect(&format!("Detected again for {n} tracks"));
         }
     }
 
@@ -605,9 +638,13 @@ impl SlicerApp {
         // Cut list: describes the cuts, the audio stays untouched.
         w::subheading(ui, "Cut list");
         w::hint(ui, "Saved next to the audio file. The audio itself stays untouched.");
+        let mut album_edited = false;
         w::property(ui, "Artist - Album", Some("Written into the cut list as performer and album title."), |ui| {
-            ui.add(TextEdit::singleline(&mut self.album).desired_width(f32::INFINITY));
+            album_edited = ui.add(TextEdit::singleline(&mut self.album).desired_width(f32::INFINITY)).lost_focus();
         });
+        if album_edited {
+            self.record("Artist - Album changed");
+        }
         ui.checkbox(&mut self.sidecar.cue, "CUE file (.cue)");
         ui.checkbox(&mut self.sidecar.llc, "LosslessCut project (-proj.llc)");
         ui.checkbox(&mut self.sidecar.markers, "RX marker list (.txt)")
@@ -792,6 +829,7 @@ impl SlicerApp {
         let mut join: Option<usize> = None;
         let mut typed_start: Option<(usize, String)> = None;
         let mut typed_end: Option<(usize, String)> = None;
+        let mut title_edited: Option<usize> = None;
         let mut zoom: Option<(f64, f64)> = None;
         let scroll_to = self.scroll_table_to.take();
         let statuses: Vec<_> = slices.iter().enumerate().map(|(i, (s, _))| self.track_status(i, *s)).collect();
@@ -835,6 +873,10 @@ impl SlicerApp {
                 let r = child.add_sized(child.available_size(), edit);
                 if r.gained_focus() {
                     select = Some(i);
+                }
+                // A title typed here becomes one history step when the field is left.
+                if r.lost_focus() {
+                    title_edited = Some(i);
                 }
 
                 for (col, is_end) in [(cols.start, false), (cols.end, true)] {
@@ -903,6 +945,9 @@ impl SlicerApp {
         }
         if let Some((i, t)) = typed_end {
             self.type_end(i, &t);
+        }
+        if let Some(i) = title_edited {
+            self.record(format!("Title of track {:02} changed", i + 1));
         }
         if let Some(i) = select {
             self.select_track(Some(i), true);

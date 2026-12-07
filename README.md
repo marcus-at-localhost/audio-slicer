@@ -60,8 +60,8 @@ Start the program without arguments (double-click). You get:
 
 - **Toolbar:** open a side, the demo side, play/pause with the position, zoom (in,
   out, fit), the View menu (waveform, spectrogram, or both blended — the standard
-  view —, plus the detection overlay), a toggle for the inspector and **Save &
-  export**.
+  view —, plus the detection overlay), Undo and Redo, a toggle for the inspector and
+  **Save & export**.
 - **Waveform:** the whole side as an overview with the visible range, a time ruler
   and the waveform. Every track has a start flag (teal, pointing right) and an end
   flag (orange, pointing left); each track is one marked region, as in iZotope RX or
@@ -92,8 +92,21 @@ Keyboard and mouse:
 | Listen to a transition | Headphones button (4 s before to 4 s after the start) |
 | Zoom | Mouse wheel over the waveform |
 | Select a track | Click into it in the waveform or on its table row |
+| Undo / redo | Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z), or the two arrows in the toolbar |
 
 Files can also be dragged into the window.
+
+### Undo
+
+Every change to the cut list is kept, so nothing is lost by trying: dragging a flag,
+typing a time, splitting, joining, renaming a track, "Detect again", the titles from
+Discogs or from the names file. Ctrl+Z steps back, Ctrl+Y (or Ctrl+Shift+Z) forward;
+the tooltips of the toolbar arrows name the step. A new change after an undo drops the
+steps that were undone. Esc while you drag a flag puts it back where it was.
+
+The history belongs to the side that is open (up to 200 steps) and lives only in the
+program: nothing is written to disk until you save, and opening another side starts a
+new history. "Detect again" therefore no longer loses your hand edits for good.
 
 ### Loading times
 
@@ -234,12 +247,13 @@ The program is then at `target/release/vinyl-slicer.exe` (or double-click
 `build-release.cmd`). `cargo test` runs the tests.
 
 The window title shows the program's version: `Vinyl Slicer v` followed by the number
-from the `version` line in `Cargo.toml` (for example `Vinyl Slicer v0.2.0` for this
+from the `version` line in `Cargo.toml` (for example `Vinyl Slicer v0.3.0` for this
 release) — the one place to change it. A compiled program takes the number in when
 it is built, so change the line first and build afterwards.
 
 Dependencies: eframe/egui (window), cpal (playback), symphonia (decoding), hound (WAV),
-flacenc (FLAC), rfd (file dialogs), ureq (Discogs), png (screenshot).
+flacenc (FLAC), rfd (file dialogs), ureq (Discogs), png (screenshot). The edit history
+(`src/history.rs`) has no dependencies.
 
 ### Checking the detection after a change
 
