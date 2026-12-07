@@ -8,6 +8,9 @@ hand, and a command line for whole folders in one go.
 
 ## Download
 
+This repository and its releases are private. Sign in to GitHub with an account
+that has access to this repository to download a release.
+
 Get the latest `vinyl-slicer-windows.zip` from the
 [Releases page](https://github.com/marcus-at-localhost/audio-slicer/releases),
 unzip it and double-click `vinyl-slicer.exe`. It needs nothing else — no installer,
@@ -210,7 +213,7 @@ LosslessCut gives clean tracks too.
 
 ## Building from source
 
-Requires Rust 1.85 or newer (edition 2024).
+Requires Rust 1.95 or newer (required by eframe).
 
 ```
 cargo build --release
