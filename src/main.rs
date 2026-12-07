@@ -6,6 +6,7 @@ mod discogs;
 mod export;
 mod ffmpeg;
 mod player;
+mod ui;
 
 use std::path::PathBuf;
 
@@ -69,6 +70,14 @@ fn run_gui(open: Option<PathBuf>, screenshot: Option<PathBuf>) -> eframe::Result
         .with_inner_size([1440.0, 900.0])
         .with_min_inner_size([960.0, 600.0]);
     if screenshot.is_some() {
+        // Design review: VINYL_SLICER_SHOT_SIZE=960x600 captures another window size.
+        let size = std::env::var("VINYL_SLICER_SHOT_SIZE").ok().and_then(|s| {
+            let (w, h) = s.trim().split_once(['x', 'X'])?;
+            Some([w.trim().parse::<f32>().ok()?, h.trim().parse::<f32>().ok()?])
+        });
+        if let Some([w, h]) = size {
+            viewport = viewport.with_inner_size([w.max(960.0), h.max(600.0)]);
+        }
         // Never steal focus from the person while a check takes the picture.
         viewport = viewport.with_active(false);
         #[cfg(windows)]

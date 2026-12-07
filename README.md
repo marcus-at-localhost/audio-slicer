@@ -58,31 +58,37 @@ ends within ±1.5 s (mean deviation 0.18 s / 0.25 s).
 
 Start the program without arguments (double-click). You get:
 
-- **Top bar:** open a side, demo side, play/pause, zoom, and a slider to blend between
-  the waveform and the spectrogram.
-- **Waveform with markers:** the whole side with a ruler, the click-proof level curve
-  and the spectrogram (colours like iZotope RX: blue = quiet, red = loud; low
-  frequencies at the bottom). The slider at the top blends between waveform and
-  spectrogram; at the right end you see the spectrogram alone.
-- **Markers:** every track has a start marker (blue, "▶ m:ss") and an end marker
-  (orange, "◀ m:ss"). Each track is one marked region, as in iZotope RX or LosslessCut; its number at the bottom is green (sure), yellow (check) or blue (set by hand). Drag the flags to move, or type the time into the track table.
+- **Toolbar:** open a side, the demo side, play/pause with the position, zoom (in,
+  out, fit), the View menu (waveform, spectrogram, or both blended, plus the
+  detection overlay), a toggle for the inspector and **Save & export**.
+- **Waveform:** the whole side as an overview with the visible range, a time ruler
+  and the waveform. Every track has a start flag (teal, pointing right) and an end
+  flag (orange, pointing left); each track is one marked region, as in iZotope RX or
+  LosslessCut. Pauses are shaded, the selected track is tinted. The View menu adds
+  the spectrogram (colours like iZotope RX: blue = quiet, red = loud; low frequencies
+  at the bottom) and the click-proof level curve with the threshold.
 - **Track table:** title (editable), start and end as text fields ("m:ss", "h:mm:ss"
-  or seconds), length, cut confidence.
-- **Settings panel (left):** track count, sensitivity, minimum pause, minimum track
-  length, pre-roll, post-roll, and whether pauses are left out (default, like your
-  RX regions) or kept.
+  or seconds), length, how the start was found, and buttons to play the track or its
+  transition and to join it with the previous one.
+- **Inspector on the right:** the selected track (title, start, end, length, play,
+  transition, split, join) and three collapsible groups: **Detection** (track count,
+  sensitivity, minimum pause, minimum track length, pre-roll, post-roll, and whether
+  pauses are left out – default, like your RX regions – or kept), **Titles & Discogs**
+  and **Save & export** (cut lists next to the audio file; track files in the format
+  of your choice).
 
 Keyboard and mouse:
 
 | Action | How |
 | --- | --- |
 | Play / pause | Space bar or the button |
-| Split a track | Double-click into it |
-| Move a marker | Drag the blue ▶ or orange ◀ flag, or type the time in the table |
-| Join two tracks | Right-click the blue start flag of the later one, or "x" in the table |
-| Listen to a track | "Start" button in the table (plays from the track start) |
-| Listen to a transition | "Transition" button (4 s before to 4 s after the cut) |
+| Split a track | Double-click into it, or M at the playhead |
+| Move a boundary | Drag the teal start flag or the orange end flag, or type the time in the table or the inspector |
+| Join two tracks | Right-click the start flag of the later one, the join button in its table row, or Delete |
+| Listen to a track | Play button in the table row or the inspector (plays from the track start) |
+| Listen to a transition | Headphones button (4 s before to 4 s after the start) |
 | Zoom | Mouse wheel over the waveform |
+| Select a track | Click into it in the waveform or on its table row |
 
 Files can also be dragged into the window.
 

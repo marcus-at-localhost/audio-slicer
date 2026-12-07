@@ -1,31 +1,24 @@
-//! The window: waveform with cuts, level curve, settings, track list and export.
+//! The window's state and the operations on it: loading, detection, track boundaries,
+//! Discogs and export. The workstation layout itself is drawn in `panels` (toolbar,
+//! inspector, track table, status bar) and `wave` (waveform workspace), with the shared
+//! components of `crate::ui`.
+
+mod panels;
+mod wave;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use eframe::egui::{
-    self, Align2, Color32, CursorIcon, FontId, Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Vec2,
-};
+use eframe::egui::{self, Color32};
 
 use crate::audio::{self, AudioData};
-use crate::detect::{self, Analysis, HOP_S, Settings};
+use crate::detect::{self, Analysis, Settings};
 use crate::discogs;
 use crate::export::{self, Format, Slice};
 use crate::player::Player;
+use crate::ui::widgets::Tone;
 
 const PEAK_BLOCK: usize = 256;
-/// Width of the start/end marker flags (also their grab area).
-const FLAG_W: f32 = 62.0;
-
-const BG: Color32 = Color32::from_rgb(20, 22, 27);
-const LANE_BG: Color32 = Color32::from_rgb(27, 30, 37);
-const WAVE: Color32 = Color32::from_rgb(86, 190, 196);
-const WAVE_DIM: Color32 = Color32::from_rgb(58, 92, 98);
-const ACCENT: Color32 = Color32::from_rgb(240, 165, 64);
-const SURE: Color32 = Color32::from_rgb(110, 210, 120);
-const UNSURE: Color32 = Color32::from_rgb(235, 200, 70);
-const WEAK: Color32 = Color32::from_rgb(235, 95, 85);
-const MANUAL: Color32 = Color32::from_rgb(120, 160, 255);
 
 pub struct Peaks {
     data: Vec<[f32; 2]>,
@@ -311,25 +304,43 @@ pub struct SlicerApp {
     album_folder: bool,
     /// ffmpeg for cutting without re-encoding (None = not found).
     ffmpeg: Option<PathBuf>,
+
+    // Presentation state of the workstation layout (not saved, no effect on output).
+    /// Level curve, threshold and pause shading over the waveform.
+    show_level: bool,
+    show_inspector: bool,
+    open_detect: bool,
+    open_discogs: bool,
+    open_save: bool,
+    /// Scroll the inspector to the save group once (toolbar "Save & export").
+    scroll_to_save: bool,
+    /// Scroll the track table to this row once (selection made in the waveform).
+    scroll_table_to: Option<usize>,
+    /// Settings were changed after hand edits; detection waits for "Detect again".
+    settings_pending: bool,
+    /// Why the last file could not be opened.
+    load_error: Option<String>,
+    cutlist_result: Option<Result<String, String>>,
+    export_result: Option<Result<String, String>>,
+    /// Give the inspector's title field keyboard focus once (screenshot review).
+    focus_title_once: bool,
+    /// Screenshot review only: egui paints keyboard focus only in a window that has the
+    /// system focus, and the check window never has it. This pretends it has, so the
+    /// focus outline and cursor can be inspected in a picture.
+    emulate_focus: bool,
 }
 
 impl SlicerApp {
     pub fn new(cc: &eframe::CreationContext<'_>, open: Option<PathBuf>, screenshot: Option<PathBuf>) -> Self {
-        let mut visuals = egui::Visuals::dark();
-        visuals.panel_fill = Color32::from_rgb(30, 33, 40);
-        visuals.window_fill = Color32::from_rgb(30, 33, 40);
-        visuals.extreme_bg_color = BG;
-        visuals.selection.bg_fill = Color32::from_rgb(150, 98, 30);
-        visuals.hyperlink_color = ACCENT;
-        cc.egui_ctx.set_visuals(visuals);
+        crate::ui::theme::apply(&cc.egui_ctx);
 
         let mut app = Self {
             audio: None,
             peaks: None,
             analysis: None,
             spectro: None,
-            // Start in the middle: waveform and spectrogram blended, as in iZotope RX.
-            spectro_mix: 0.5,
+            // A calm, readable waveform by default; the spectrogram is in the View menu.
+            spectro_mix: 0.0,
             settings: Settings::default(),
             applied: Settings::default(),
             threshold_db: -60.0,
@@ -372,19 +383,84 @@ impl SlicerApp {
                 requested: false,
                 slot: Arc::new(Mutex::new(None)),
             }),
+            show_level: false,
+            show_inspector: true,
+            open_detect: false,
+            open_discogs: false,
+            open_save: true,
+            scroll_to_save: false,
+            scroll_table_to: None,
+            settings_pending: false,
+            load_error: None,
+            cutlist_result: None,
+            export_result: None,
+            focus_title_once: false,
+            emulate_focus: false,
         };
         if let Some(p) = open {
             app.start_loading(p);
         } else if app.shot.is_some() {
-            let a = audio::demo();
-            let spectro = Spectro::build(&a);
-            let loaded = Loaded { peaks: Peaks::build(&a), analysis: detect::analyse(&a), spectro, audio: a };
-            app.set_loaded(loaded);
-            app.settings.track_count = 5;
-            app.redetect();
-            app.player.seek(41.3);
+            app.screenshot_state(&cc.egui_ctx);
         }
         app
+    }
+
+    /// The demo state that `--screenshot` captures. For design review,
+    /// VINYL_SLICER_SHOT_STATE picks other states (comma separated: empty, loading,
+    /// error, none, detection, export, results, focus) and VINYL_SLICER_SHOT_ZOOM an
+    /// enlarged UI scale; see docs/ui-design.md. Without them nothing changes.
+    fn screenshot_state(&mut self, ctx: &egui::Context) {
+        let states = std::env::var("VINYL_SLICER_SHOT_STATE").unwrap_or_default().to_ascii_lowercase();
+        let has = |s: &str| states.split(',').any(|x| x.trim() == s);
+        if let Some(z) = std::env::var("VINYL_SLICER_SHOT_ZOOM").ok().and_then(|z| z.trim().parse::<f32>().ok()) {
+            ctx.set_zoom_factor(z.clamp(0.5, 3.0));
+        }
+        if has("empty") {
+            return;
+        }
+        if has("loading") {
+            self.loading = Some(("Side A.flac".into(), Arc::new(Mutex::new(None))));
+            self.status = "Loading and analysing Side A.flac …".into();
+            return;
+        }
+        if has("error") {
+            let e = "Side A.mp4: no audio track found that can be decoded.".to_string();
+            self.status = format!("Error: {e}");
+            self.load_error = Some(e);
+            return;
+        }
+        let a = audio::demo();
+        let spectro = Spectro::build(&a);
+        let loaded = Loaded { peaks: Peaks::build(&a), analysis: detect::analyse(&a), spectro, audio: a };
+        self.set_loaded(loaded);
+        self.settings.track_count = 5;
+        self.redetect();
+        self.player.seek(41.3);
+        if !has("none") {
+            self.selected = Some(2);
+        }
+        if has("detection") {
+            self.open_detect = true;
+            self.open_discogs = true;
+            self.open_save = false;
+            self.show_level = true;
+            self.spectro_mix = 0.5;
+        }
+        if has("export") {
+            self.open_save = true;
+            self.scroll_to_save = true;
+            self.export_job = Some(Arc::new(Mutex::new(ExportStatus { done: 2, total: 5, ..Default::default() })));
+        }
+        if has("results") {
+            self.open_save = true;
+            self.scroll_to_save = true;
+            self.cutlist_result = Some(Err("Demo.cue: access denied".into()));
+            self.export_result = Some(Ok("5 tracks saved in D:\\Music\\Demo".into()));
+        }
+        if has("focus") {
+            self.focus_title_once = true;
+            self.emulate_focus = true;
+        }
     }
 
     // ------------------------------------------------------------------ loading
@@ -401,7 +477,18 @@ impl SlicerApp {
             *out.lock().unwrap() = Some(r);
         });
         self.status = format!("Loading and analysing {name} …");
+        self.load_error = None;
         self.loading = Some((name, slot));
+    }
+
+    fn open_dialog(&mut self) {
+        if let Some(p) = rfd::FileDialog::new()
+            .set_title("Open vinyl side")
+            .add_filter("Audio", &["wav", "flac", "aif", "aiff", "mp3", "ogg", "opus", "m4a", "caf", "mka", "wma"])
+            .pick_file()
+        {
+            self.start_loading(p);
+        }
     }
 
     fn load_demo(&mut self) {
@@ -412,6 +499,8 @@ impl SlicerApp {
             let spectro = Spectro::build(&a);
             *out.lock().unwrap() = Some(Ok(Loaded { peaks: Peaks::build(&a), analysis: detect::analyse(&a), spectro, audio: a }));
         });
+        self.load_error = None;
+        self.status = "Loading the demo side …".into();
         self.loading = Some(("Demo".into(), slot));
     }
 
@@ -423,6 +512,9 @@ impl SlicerApp {
         self.titles.clear();
         self.edited = false;
         self.selected = None;
+        self.load_error = None;
+        self.cutlist_result = None;
+        self.export_result = None;
         self.album = a
             .path
             .as_ref()
@@ -436,19 +528,15 @@ impl SlicerApp {
         } else if self.format == Format::Copy && a.path.is_none() {
             self.format = Format::Flac;
         }
-        self.status = format!(
-            "{}: {} · {} Hz · {} bit · {} channels",
-            a.name,
-            fmt_time(a.duration()),
-            a.rate,
-            a.bits,
-            a.channels
-        );
         self.audio = Some(a);
         self.peaks = Some(l.peaks);
         self.analysis = Some(l.analysis);
         self.spectro = Some(Arc::new(l.spectro));
         self.redetect();
+        // The file's facts stand on the right of the status bar; this says what was found.
+        let tracks = self.cuts.len() + 1;
+        let (_, unsure, _) = self.track_counts();
+        self.status = if unsure > 0 { format!("{tracks} tracks found, {unsure} starts to check") } else { format!("{tracks} tracks found") };
         // Track names beside the side ("<name>-tracks.txt"), one per line.
         let names_path = self.audio.as_ref().and_then(|a| a.path.as_deref()).map(export::sidecars).map(|s| s.names);
         if let Some(p) = names_path {
@@ -477,7 +565,10 @@ impl SlicerApp {
             self.loading = None;
             match r {
                 Ok(l) => self.set_loaded(l),
-                Err(e) => self.status = format!("Error: {e}"),
+                Err(e) => {
+                    self.status = format!("Error: {e}");
+                    self.load_error = Some(e);
+                }
             }
         }
         let finished = self.export_job.as_ref().map(|j| {
@@ -486,10 +577,30 @@ impl SlicerApp {
         });
         if let Some((true, err, total, folder)) = finished {
             self.export_job = None;
-            self.status = match err {
-                Some(e) => format!("Export abgebrochen: {e}"),
-                None => format!("{total} Tracks gespeichert in {}", folder.display()),
+            let result = match err {
+                Some(e) => Err(format!("Export stopped: {e}")),
+                None => Ok(format!("{total} tracks saved in {}", folder.display())),
             };
+            self.status = match &result {
+                Ok(m) => m.clone(),
+                Err(e) => format!("Error: {e}"),
+            };
+            self.export_result = Some(result);
+        }
+    }
+
+    /// Detects again when a detection setting changed, unless that would discard
+    /// hand edits; then "Detect again" is offered instead.
+    fn sync_detection(&mut self) {
+        let mut want = self.settings.clone();
+        want.gapless = self.applied.gapless;
+        self.settings_pending = false;
+        if want != self.applied && self.audio.is_some() {
+            if self.edited {
+                self.settings_pending = true;
+            } else {
+                self.redetect();
+            }
         }
     }
 
@@ -589,145 +700,6 @@ impl SlicerApp {
         self.token_in_user_env = discogs::user_token().is_some();
     }
 
-    /// The Discogs API token: saved in the Windows user environment (DISCOGS_TOKEN), the
-    /// same place vinylpipe reads it from.
-    fn token_ui(&mut self, ui: &mut egui::Ui) {
-        match self.token.clone() {
-            Some(tok) => {
-                ui.horizontal(|ui| {
-                    ui.label("API token");
-                    ui.label(RichText::new(discogs::mask(&tok)).monospace().color(SURE));
-                    if self.token_in_user_env {
-                        if ui.small_button("Remove").on_hover_text(format!("Deletes {} from your Windows user environment.", discogs::TOKEN_ENV)).clicked() {
-                            self.token_msg = match discogs::remove_token() {
-                                Ok(()) => "Token removed.".into(),
-                                Err(e) => e,
-                            };
-                            self.refresh_token();
-                        }
-                    } else {
-                        ui.label(RichText::new("(set outside this program)").weak());
-                    }
-                });
-            }
-            None => {
-                ui.horizontal(|ui| {
-                    ui.label("API token");
-                    let r = ui.add(egui::TextEdit::singleline(&mut self.token_input).password(true).hint_text("paste token").desired_width(140.0));
-                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if (ui.add_enabled(!self.token_input.trim().is_empty(), egui::Button::new("Save")).clicked() || enter) && !self.token_input.trim().is_empty() {
-                        self.token_msg = match discogs::save_token(&self.token_input) {
-                            Ok(()) => {
-                                self.token_input.clear();
-                                "Token saved in your Windows user environment.".into()
-                            }
-                            Err(e) => e,
-                        };
-                        self.refresh_token();
-                    }
-                });
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("Without a token Discogs answers more slowly.").weak());
-                    ui.hyperlink_to("Get a token", "https://www.discogs.com/settings/developers");
-                });
-            }
-        }
-        if !self.token_msg.is_empty() {
-            ui.label(RichText::new(&self.token_msg).weak());
-        }
-    }
-
-    fn discogs_panel(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Discogs");
-        ui.label(
-            RichText::new("Track titles and tags from a Discogs release.").weak(),
-        );
-        ui.add_space(4.0);
-        let busy = self.discogs_job.is_some();
-        ui.horizontal(|ui| {
-            ui.label("Release");
-            let r = ui.add(
-                egui::TextEdit::singleline(&mut self.discogs_ref)
-                    .hint_text("number or web address")
-                    .desired_width(150.0),
-            );
-            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if (ui.add_enabled(!busy, egui::Button::new("Load")).clicked() || enter) && !busy {
-                self.start_discogs();
-            }
-            if busy {
-                ui.spinner();
-            }
-        });
-        self.token_ui(ui);
-        if !self.discogs_error.is_empty() {
-            ui.colored_label(WEAK, &self.discogs_error);
-        }
-        let mut side_changed = false;
-        let mut clear = false;
-        let found = self.titles.len();
-        let mut set_count = None;
-        if let Some(d) = &mut self.discogs {
-            ui.label(RichText::new(&d.summary).strong());
-            if d.sides.len() > 1 || d.sides.first().is_some_and(|s| !s.0.is_empty()) {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Side in this file");
-                    for (k, v) in &d.sides {
-                        let name = if k.is_empty() { "–".to_string() } else { k.clone() };
-                        if ui.selectable_label(d.side == *k, format!("{name} ({})", v.len())).clicked() && d.side != *k {
-                            d.side = k.clone();
-                            side_changed = true;
-                        }
-                    }
-                    if d.sides.len() > 1 && ui.selectable_label(d.side == discogs::ALL_SIDES, "all").clicked() && d.side != discogs::ALL_SIDES {
-                        d.side = discogs::ALL_SIDES.into();
-                        side_changed = true;
-                    }
-                });
-            }
-            if ui.small_button("Remove release").clicked() {
-                clear = true;
-            }
-        }
-        if side_changed {
-            self.apply_discogs_titles();
-        }
-        if clear {
-            self.discogs = None;
-            self.renumber_placeholders();
-        }
-        if let Some(n) = self.discogs_side_count() {
-            if n != found {
-                ui.horizontal_wrapped(|ui| {
-                    ui.colored_label(UNSURE, format!("Discogs lists {n} tracks, {found} were found."));
-                    if ui
-                        .small_button(format!("Look for {n} tracks"))
-                        .on_hover_text("Sets the track count to the Discogs tracklist and detects again: exactly that many cuts are placed at the clearest pauses.")
-                        .clicked()
-                    {
-                        set_count = Some(n);
-                    }
-                });
-            }
-            ui.checkbox(&mut self.discogs_tag, "Tag the slices and name them from Discogs");
-            ui.checkbox(&mut self.album_folder, "Album folder: Artist \\ Artist - Year - Album");
-            egui::CollapsingHeader::new("Your tags (not on Discogs)").default_open(false).show(ui, |ui| {
-                egui::Grid::new("tagopts").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
-                    ui.label("Encoded by");
-                    ui.add(egui::TextEdit::singleline(&mut self.tag_opts.encoded_by).desired_width(150.0));
-                    ui.end_row();
-                    ui.label("Rating");
-                    ui.add(egui::TextEdit::singleline(&mut self.tag_opts.rating).desired_width(40.0));
-                    ui.end_row();
-                });
-            });
-        }
-        if let Some(n) = set_count {
-            self.settings.track_count = n as u32;
-            self.redetect();
-        }
-    }
-
     fn fit_titles(&mut self) {
         let n = self.cuts.len() + 1;
         self.titles.truncate(n);
@@ -796,7 +768,7 @@ impl SlicerApp {
         self.set_end(idx, None);
         self.renumber_placeholders();
         self.edited = true;
-        self.selected = Some(idx);
+        self.selected = Some(idx + 1);
     }
 
     /// Track indices >= `from` move up (insert) or down (remove) in both override maps.
@@ -833,7 +805,8 @@ impl SlicerApp {
             self.shift_overrides(i + 1, false);
             self.renumber_placeholders();
             self.edited = true;
-            self.selected = None;
+            // The joined track stays selected.
+            self.selected = Some(i);
         }
     }
 
@@ -898,22 +871,29 @@ impl SlicerApp {
         if !Self::confirm_overwrite(&existing) {
             return;
         }
-        self.status = match export::write_sidecars(&path, &self.album, &self.titled_slices(), self.sidecar) {
+        let result = match export::write_sidecars(&path, &self.album, &self.titled_slices(), self.sidecar) {
             Ok(w) => {
                 let mut w = w;
                 // The names go beside the side, so the next start finds them again.
                 let names_path = export::sidecars(&path).names;
                 match export::write_track_names(&names_path, &self.titles) {
-                    Ok(()) => w.push(names_path),
-                    Err(e) => return self.status = format!("Error: {e}"),
+                    Ok(()) => {
+                        w.push(names_path);
+                        Ok(format!(
+                            "Saved: {}",
+                            w.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>().join(", ")
+                        ))
+                    }
+                    Err(e) => Err(e.to_string()),
                 }
-                format!(
-                    "Saved: {}",
-                    w.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>().join(", ")
-                )
             }
+            Err(e) => Err(e.to_string()),
+        };
+        self.status = match &result {
+            Ok(m) => m.clone(),
             Err(e) => format!("Error: {e}"),
         };
+        self.cutlist_result = Some(result);
     }
 
     fn start_export(&mut self) {
@@ -950,7 +930,8 @@ impl SlicerApp {
             return;
         }
 
-        let job = Arc::new(Mutex::new(ExportStatus { total: slices.len(), folder: folder.clone(), ..Default::default() }));
+        let slices_len = slices.len();
+        let job = Arc::new(Mutex::new(ExportStatus { total: slices_len, folder: folder.clone(), ..Default::default() }));
         let status = job.clone();
         let fade = if self.fades { 0.01 } else { 0.0 };
         std::thread::spawn(move || {
@@ -973,6 +954,8 @@ impl SlicerApp {
             status.lock().unwrap().finished = true;
         });
         self.export_job = Some(job);
+        self.export_result = None;
+        self.status = format!("Exporting {} tracks …", slices_len);
     }
 
     // ------------------------------------------------------------------ view helpers
@@ -1001,832 +984,105 @@ impl SlicerApp {
         self.clamp_view();
     }
 
-    fn cut_color(c: &Cut) -> Color32 {
-        if c.manual {
-            MANUAL
-        } else if c.confidence >= 0.6 {
-            SURE
-        } else if c.confidence >= 0.35 {
-            UNSURE
-        } else {
-            WEAK
-        }
-    }
-
-    // ------------------------------------------------------------------ panels
-
-    fn top_bar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Vinyl Slicer").size(18.0).strong().color(ACCENT));
-            ui.separator();
-            if ui.button("Open side …").clicked() {
-                if let Some(p) = rfd::FileDialog::new()
-                    .set_title("Open vinyl side")
-                    .add_filter("Audio", &["wav", "flac", "aif", "aiff", "mp3", "ogg", "m4a", "caf", "mka"])
-                    .pick_file()
-                {
-                    self.start_loading(p);
-                }
-            }
-            if ui.button("Demo side").on_hover_text("Artificial vinyl side with crackle, to try the program").clicked() {
-                self.load_demo();
-            }
-            ui.separator();
-            let has = self.audio.is_some();
-            ui.add_enabled_ui(has, |ui| {
-                if ui.button("|<").on_hover_text("Jump to the start of the music").clicked() {
-                    self.player.seek(self.side_start);
-                }
-                let playing = self.player.is_playing();
-                if ui.button(if playing { "Pause" } else { "Play" }).on_hover_text("Space bar").clicked() {
-                    self.player.toggle();
-                }
-                ui.label(
-                    RichText::new(format!("{} / {}", fmt_time(self.player.position()), fmt_time(self.duration())))
-                        .monospace(),
-                );
-                ui.separator();
-                if ui.button("Show all").clicked() {
-                    self.show_range(0.0, self.duration());
-                }
-                if ui.button("Zoom +").clicked() {
-                    self.zoom_at(self.view_start + self.view_len / 2.0, 0.5);
-                }
-                if ui.button("Zoom −").clicked() {
-                    self.zoom_at(self.view_start + self.view_len / 2.0, 2.0);
-                }
-                ui.separator();
-                ui.label("Waveform");
-                ui.add(egui::Slider::new(&mut self.spectro_mix, 0.0..=1.0).show_value(false).clamping(egui::SliderClamping::Always))
-                    .on_hover_text("Blend between the waveform and the spectrogram. Left: waveform only. Right: spectrogram only (as in iZotope RX).");
-                ui.label("Spectrogram");
-            });
-            if let Some(e) = &self.player.error {
-                ui.colored_label(WEAK, format!("Playback: {e}"));
-            }
-        });
-    }
-
-    fn settings_panel(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(6.0);
-        ui.heading("Detection");
-        ui.add_space(2.0);
-        ui.label(
-            RichText::new("Pauses are found with a click-proof level curve – clicks and crackle in the pauses do not disturb it.")
-                .small()
-                .weak(),
-        );
-        ui.add_space(6.0);
-        egui::Grid::new("detect").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
-            ui.label("Track count");
-            ui.horizontal(|ui| {
-                ui.add(egui::DragValue::new(&mut self.settings.track_count).range(0..=60));
-                ui.label(RichText::new(if self.settings.track_count == 0 { "automatic" } else { "fixed" }).weak());
-            })
-            .response
-            .on_hover_text("If you know the track count (e.g. from Discogs), enter it here: exactly that many cuts are then placed at the clearest pauses. 0 = automatic.");
-            ui.end_row();
-
-            ui.label("Sensitivity");
-            ui.add(egui::Slider::new(&mut self.settings.sensitivity, 0.05..=0.75).custom_formatter(|v, _| format!("{:.0} %", v * 100.0)))
-                .on_hover_text("Where the threshold sits between groove noise (0 %) and typical music level (100 %). Higher = finds dirty pauses too, but more wrong cuts in quiet passages.");
-            ui.end_row();
-
-            ui.label("Min. pause");
-            ui.add(egui::Slider::new(&mut self.settings.min_gap, 0.25..=5.0).suffix(" s"));
-            ui.end_row();
-
-            ui.label("Min. track length");
-            ui.add(egui::Slider::new(&mut self.settings.min_track, 5.0..=240.0).suffix(" s"));
-            ui.end_row();
-
-            ui.label("Pre-roll before track");
-            ui.add(egui::Slider::new(&mut self.settings.pre_roll, 0.0..=2.0).suffix(" s"))
-                .on_hover_text("How much pause is kept before the first sound of each track.");
-            ui.end_row();
-
-            ui.label("Post-roll");
-            ui.add(egui::Slider::new(&mut self.settings.post_roll, 0.0..=4.0).suffix(" s"))
-                .on_hover_text("How much is kept after each track fades out, before the pause begins.");
-            ui.end_row();
-
-            ui.label("Pauses");
-            ui.vertical(|ui| {
-                ui.radio_value(&mut self.settings.gapless, false, "leave out (like your RX regions)")
-                    .on_hover_text("Each track runs from its first sound (minus pre-roll) to its fade-out (plus post-roll). The pause between belongs to no track; in the CUE file it is INDEX 00.");
-                ui.radio_value(&mut self.settings.gapless, true, "gapless (pause stays on the track before)");
-            });
-            ui.end_row();
-        });
-
-        // Placement-only settings need no new detection; the rest does.
-        let mut want = self.settings.clone();
-        want.gapless = self.applied.gapless;
-        if want != self.applied && self.audio.is_some() {
-            if self.edited {
-                ui.colored_label(UNSURE, "Settings changed – Detect again discards your hand edits.");
+    /// How sure the start of track `i` is: tone, short text and an explanation.
+    /// The first track starts after the lead-in groove or at the file start; neither
+    /// is a guess. The others start after a detected pause or where the person put them.
+    fn track_status(&self, i: usize, start: f64) -> (Tone, String, &'static str) {
+        if i == 0 {
+            return if start > 0.05 {
+                (
+                    Tone::Success,
+                    format!("after lead-in ({})", fmt_time_short(start, 1.0)),
+                    "The groove before the music (lead-in) was found; the track starts where the music begins.",
+                )
             } else {
-                self.redetect();
-            }
+                (Tone::Success, "at file start".into(), "The file starts with the music (no lead-in groove in the file).")
+            };
         }
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            if ui.add_enabled(self.audio.is_some(), egui::Button::new("Detect again")).clicked() {
-                self.redetect();
-            }
-            if ui.button("Defaults").clicked() {
-                let count = self.settings.track_count;
-                self.settings = Settings { track_count: count, ..Settings::default() };
-            }
-        });
-        if !self.detect_note.is_empty() {
-            ui.add_space(4.0);
-            ui.colored_label(UNSURE, &self.detect_note);
+        match self.cuts.get(i - 1) {
+            Some(c) if c.manual => (Tone::Manual, "by hand".into(), "You set this start by hand."),
+            Some(c) if c.confidence >= 0.6 => (
+                Tone::Success,
+                format!("after pause ({:.0} %)", c.confidence * 100.0),
+                "A clear pause was found before this track.",
+            ),
+            Some(c) => (
+                Tone::Warning,
+                format!("check pause ({:.0} %)", c.confidence * 100.0),
+                "The pause before this track is unclear. Listen to the transition and move the start if needed.",
+            ),
+            None => (Tone::Neutral, String::new(), ""),
         }
-        if let Some(an) = &self.analysis {
-            ui.add_space(6.0);
-            // Counted per track (how sure its start is), so the numbers add up to the track
-            // count. The first track starts after the lead-in groove or at the file start;
-            // neither is a guess.
-            let sure = 1 + self.cuts.iter().filter(|c| !c.manual && c.confidence >= 0.6).count();
-            let unsure = self.cuts.iter().filter(|c| !c.manual && c.confidence < 0.6).count();
-            let manual = self.cuts.iter().filter(|c| c.manual).count();
-            ui.label(RichText::new(format!("{} tracks", self.cuts.len() + 1)).strong().size(16.0));
-            ui.horizontal_wrapped(|ui| {
-                ui.colored_label(SURE, format!("{sure} sure"));
-                ui.colored_label(UNSURE, format!("{unsure} check"));
-                if manual > 0 {
-                    ui.colored_label(MANUAL, format!("{manual} by hand"));
-                }
-            });
-            ui.label(
-                RichText::new(format!(
-                    "Groove noise {:.0} dB · Music {:.0} dB · Threshold {:.0} dB",
-                    an.floor_db, an.music_db, self.threshold_db
-                ))
-                .small()
-                .weak(),
-            );
-        }
+    }
 
-        ui.add_space(10.0);
-        ui.separator();
-        self.discogs_panel(ui);
+    /// Track counts by how sure their start is (sure, to check, by hand); they add
+    /// up to the track count.
+    fn track_counts(&self) -> (usize, usize, usize) {
+        let sure = 1 + self.cuts.iter().filter(|c| !c.manual && c.confidence >= 0.6).count();
+        let unsure = self.cuts.iter().filter(|c| !c.manual && c.confidence < 0.6).count();
+        let manual = self.cuts.iter().filter(|c| c.manual).count();
+        (sure, unsure, manual)
+    }
 
-        ui.add_space(10.0);
-        ui.separator();
-        ui.heading("Cut list");
-        ui.label(RichText::new("Saved next to the audio file. The audio itself stays untouched.").weak());
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.label("Artist - Album").on_hover_text("Written into the cut list as performer and album title.");
-            ui.add(egui::TextEdit::singleline(&mut self.album).desired_width(150.0));
-        });
-        ui.checkbox(&mut self.sidecar.cue, "CUE file (.cue)");
-        ui.checkbox(&mut self.sidecar.llc, "LosslessCut project (-proj.llc)");
-        ui.checkbox(&mut self.sidecar.markers, "RX marker list (.txt)")
-            .on_hover_text("Same format as the marker export of iZotope RX – the vinylpipe step 'side' keeps working as before.");
-        ui.add_space(4.0);
-        let has_file = self.audio.as_ref().is_some_and(|a| a.path.is_some());
-        let any = self.sidecar.cue || self.sidecar.llc || self.sidecar.markers;
-        let r = ui.add_enabled(
-            has_file && any,
-            egui::Button::new(RichText::new("Save cut list").strong()).min_size(Vec2::new(ui.available_width(), 28.0)),
-        );
-        if r.clicked() {
-            self.save_cut_list();
-        }
-        if self.audio.is_some() && !has_file {
-            ui.label(RichText::new("The demo side has no file to save next to.").weak());
-        }
-
-        ui.add_space(10.0);
-        ui.separator();
-        ui.heading("Track files");
-        egui::Grid::new("export").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
-            ui.label("Format");
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.format, Format::Flac, "FLAC");
-                ui.selectable_value(&mut self.format, Format::Wav, "WAV");
-                let src_ext = self.audio.as_ref().and_then(|a| a.path.as_deref()).and_then(|p| p.extension()).map(|e| e.to_string_lossy().to_ascii_uppercase());
-                let orig = match &src_ext {
-                    Some(e) => format!("Original ({e})"),
-                    None => "Original".into(),
-                };
-                ui.selectable_value(&mut self.format, Format::Copy, orig)
-                    .on_hover_text("Cuts the source file without re-encoding, like LosslessCut: same format, same quality, no conversion.");
-            });
-            ui.end_row();
-            ui.label("Target folder");
-            ui.vertical(|ui| {
-                let label = self
-                    .out_dir
-                    .as_ref()
-                    .map(|d| d.display().to_string())
-                    .unwrap_or_else(|| "(chosen when saving)".into());
-                ui.label(RichText::new(label).small());
-                if ui.small_button("Change …").clicked() {
-                    if let Some(d) = rfd::FileDialog::new().pick_folder() {
-                        self.out_dir = Some(d);
-                    }
-                }
-            });
-            ui.end_row();
-        });
-        let src = self.audio.as_ref().and_then(|a| a.path.clone());
-        match self.format {
-            Format::Copy => {
-                ui.label(
-                    RichText::new("No re-encoding: no quality loss and no fades. Cuts snap to the format's frame grid (a few milliseconds for MP3, AAC and Opus).")
-                        .weak(),
-                );
-                if self.ffmpeg.is_none() {
-                    ui.colored_label(WEAK, "Needs ffmpeg, which was not found.");
-                    if ui.small_button("Choose ffmpeg.exe …").clicked() {
-                        if let Some(p) = rfd::FileDialog::new().add_filter("ffmpeg", &["exe"]).pick_file() {
-                            crate::ffmpeg::remember(&p);
-                            self.ffmpeg = crate::ffmpeg::find();
-                        }
-                    }
-                }
-                if self.audio.is_some() && src.is_none() {
-                    ui.colored_label(WEAK, "The demo side has no file to cut.");
-                }
-            }
-            _ => {
-                if let Some(a) = &self.audio {
-                    ui.label(RichText::new(format!("{} bit", a.export_bits())).weak());
-                }
-                if is_lossy(src.as_deref()) {
-                    ui.label(
-                        RichText::new("The source is lossy: FLAC/WAV keep its sound exactly but make much bigger files. \"Original\" cuts it without re-encoding.")
-                            .color(UNSURE),
-                    );
-                }
-                ui.checkbox(&mut self.fades, "Mini fade at the cuts (10 ms)")
-                    .on_hover_text("Prevents audible clicks right at the cut.");
-            }
-        }
-        ui.add_space(4.0);
-        let busy = self.export_job.is_some();
+    /// Selects a track everywhere (waveform, table, inspector). From the table the
+    /// waveform follows if the track start is out of view; from the waveform the
+    /// table scrolls to the row.
+    fn select_track(&mut self, i: Option<usize>, from_table: bool) {
         let n = self.cuts.len() + 1;
-        if ui
-            .add_enabled(
-                self.audio.is_some() && !busy && (self.format != Format::Copy || (self.ffmpeg.is_some() && src.is_some())),
-                egui::Button::new(RichText::new(format!("Save {n} tracks as {}", self.format.ext(src.as_deref()).to_ascii_uppercase())).strong())
-                    .min_size(Vec2::new(ui.available_width(), 28.0)),
-            )
-            .clicked()
-        {
-            self.start_export();
-        }
-        if let Some(job) = &self.export_job {
-            let j = job.lock().unwrap();
-            ui.add(egui::ProgressBar::new(j.done as f32 / j.total.max(1) as f32).text(format!("{} / {}", j.done, j.total)));
+        self.selected = i.filter(|i| *i < n);
+        let Some(i) = self.selected else { return };
+        if from_table {
+            if let Some((s, _)) = self.slices().get(i).copied() {
+                if s < self.view_start || s > self.view_start + self.view_len {
+                    self.view_start = s - self.view_len * 0.25;
+                    self.clamp_view();
+                }
+            }
+        } else {
+            self.scroll_table_to = Some(i);
         }
     }
 
-    fn track_table(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.heading("Tracks");
-            let has_file = self.audio.as_ref().is_some_and(|a| a.path.is_some());
-            if ui.add_enabled(has_file, egui::Button::new("Names from file")).on_hover_text("Read track names from the text file beside the side (one line per track, e.g. copied from Discogs)").clicked() {
-                self.load_names_from_side();
-            }
-            ui.label(
-                RichText::new("Drag the blue start flag or the orange end flag at the top, or type the times · Double-click in a track = split it · Right-click a start flag = join with the track before · Mouse wheel = zoom")
-                    .small()
-                    .weak(),
-            );
-        });
-        let slices = self.slices();
-        let mut play: Option<(f64, Option<f64>)> = None;
-        let mut remove: Option<usize> = None;
-        let mut focus: Option<(f64, f64)> = None;
-        let mut set_start: Option<(usize, f64)> = None;
-        let mut set_end: Option<(usize, f64)> = None;
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            egui::Grid::new("tracks").striped(true).num_columns(8).spacing([14.0, 4.0]).show(ui, |ui| {
-                for h in ["#", "Title", "Start", "End", "Length", "Start found", "", ""] {
-                    ui.label(RichText::new(h).strong());
-                }
-                ui.end_row();
-                for (i, (s, e)) in slices.iter().enumerate() {
-                    ui.label(RichText::new(format!("{:02}", i + 1)).monospace());
-                    ui.add_sized([240.0, 20.0], egui::TextEdit::singleline(&mut self.titles[i]));
-                    // Start and end as text fields: "m:ss", "mm:ss" or seconds.
-                    let mut start_text = fmt_time_input(*s);
-                    let mut end_text = fmt_time_input(*e);
-                    if ui.add_sized([62.0, 20.0], egui::TextEdit::singleline(&mut start_text).align(Align2::CENTER_CENTER)).lost_focus() {
-                        if let Some(t) = parse_time_input(&start_text) {
-                            set_start = Some((i, t));
-                        }
-                    }
-                    if ui.add_sized([62.0, 20.0], egui::TextEdit::singleline(&mut end_text).align(Align2::CENTER_CENTER)).lost_focus() {
-                        if let Some(t) = parse_time_input(&end_text) {
-                            set_end = Some((i, t));
-                        }
-                    }
-                    ui.label(RichText::new(fmt_time(e - s)).monospace());
-                    if i == 0 {
-                        let (text, tip) = if *s > 0.05 {
-                            (
-                                format!("after lead-in ({})", fmt_time_short(*s, 1.0)),
-                                "The groove before the music (lead-in) was found; the track starts where the music begins.",
-                            )
-                        } else {
-                            ("at file start".to_string(), "The file starts with the music (no lead-in groove in the file).")
-                        };
-                        ui.label(RichText::new(text).color(SURE)).on_hover_text(tip);
-                    } else {
-                        let c = &self.cuts[i - 1];
-                        let text = if c.manual {
-                            "by hand".to_string()
-                        } else {
-                            format!("{} ({:.0} %)", if c.confidence >= 0.6 { "after pause" } else { "check pause" }, c.confidence * 100.0)
-                        };
-                        let selected = self.selected == Some(i - 1);
-                        let r = ui.selectable_label(selected, RichText::new(format!("{text}")).color(Self::cut_color(c)));
-                        if r.clicked() {
-                            self.selected = Some(i - 1);
-                            focus = Some((c.pos - 6.0, c.pos + 6.0));
-                        }
-                    }
-                    if ui.small_button("Start").on_hover_text("Play from the track start").clicked() {
-                        play = Some((*s, None));
-                    }
-                    ui.horizontal(|ui| {
-                        if i > 0 {
-                            if ui.small_button("Transition").on_hover_text("Listen to 4 s before to 4 s after the cut").clicked() {
-                                play = Some((s - 4.0, Some(s + 4.0)));
-                            }
-                            if ui.small_button("x").on_hover_text("Remove cut (join with the previous track)").clicked() {
-                                remove = Some(i - 1);
-                            }
-                        }
-                    });
-                    ui.end_row();
-                }
-            });
-        });
-        if let Some((a, b)) = play {
-            self.player.play_range(a, b);
-        }
-        if let Some(i) = remove {
-            self.remove_cut(i);
-        }
-        if let Some((i, t)) = set_start {
-            let slices = self.slices();
-            if let Some(r) = slices.get(i) {
-                let prev_end = if i == 0 { 0.0 } else { slices.get(i - 1).map(|x| x.1).unwrap_or(0.0) };
-                let t = t.max(prev_end).min(r.1 - 0.2).max(0.0);
-                self.set_start(i, Some(t));
-                self.edited = true;
-            }
-        }
-        if let Some((i, t)) = set_end {
-            let slices = self.slices();
-            if let Some(r) = slices.get(i) {
-                let next_start = slices.get(i + 1).map(|x| x.0).unwrap_or(self.duration());
-                let t = t.min(next_start).max(r.0 + 0.2);
-                self.set_end(i, Some(t));
-                self.edited = true;
-            }
-        }
-        if let Some((a, b)) = focus {
-            self.show_range(a, b);
-        }
+    /// The track that contains time `t` (none in pauses or outside the music).
+    fn track_at(&self, t: f64) -> Option<usize> {
+        self.slices().iter().position(|(s, e)| t >= *s && t <= *e)
     }
 
-    // ------------------------------------------------------------------ waveform
-
-    fn wave_area(&mut self, ui: &mut egui::Ui) {
-        let full = ui.available_rect_before_wrap();
-        ui.allocate_rect(full, Sense::hover());
-        let painter = ui.painter_at(full);
-        painter.rect_filled(full, 4.0, BG);
-
-        if self.audio.is_none() {
-            let msg = match &self.loading {
-                Some((name, _)) => format!("Loading and analysing {name} …"),
-                None => "Drop a vinyl side here (WAV, FLAC, AIFF, MP3 …)\nor choose \"Open side …\" or \"Demo side\" above".into(),
-            };
-            painter.text(full.center(), Align2::CENTER_CENTER, msg, FontId::proportional(20.0), Color32::from_gray(150));
-            if self.loading.is_some() {
-                ui.ctx().request_repaint();
-            }
+    /// Applies a start time typed into the table or the inspector.
+    fn type_start(&mut self, i: usize, text: &str) {
+        let Some(t) = parse_time_input(text) else {
+            self.status = format!("\"{text}\" is not a time. Use m:ss, h:mm:ss or seconds.");
             return;
-        }
-
-        let overview = Rect::from_min_size(full.min + Vec2::new(8.0, 8.0), Vec2::new(full.width() - 16.0, 46.0));
-        let ruler = Rect::from_min_size(Pos2::new(overview.left(), overview.bottom() + 8.0), Vec2::new(overview.width(), 18.0));
-        // The lower band takes all the room between the ruler and the bottom edge:
-        // the spectrogram fills it, the waveform is drawn over it (see the slider).
-        let level = Rect::from_min_max(Pos2::new(overview.left(), ruler.bottom() + 4.0), Pos2::new(overview.right(), full.bottom() - 8.0));
-        let wave = level;
-
-        let dur = self.duration();
-        self.overview_ui(ui, overview, dur);
-        self.clamp_view();
-        let (t0, t1) = (self.view_start, self.view_start + self.view_len);
-        let x_of = |t: f64| wave.left() + ((t - t0) / (t1 - t0)) as f32 * wave.width();
-        let t_of = |x: f32| t0 + ((x - wave.left()) / wave.width()) as f64 * (t1 - t0);
-
-        // Ruler.
-        let px_per_s = wave.width() as f64 / (t1 - t0);
-        let step = [0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0]
-            .into_iter()
-            .find(|s| s * px_per_s >= 80.0)
-            .unwrap_or(1200.0);
-        let mut t = (t0 / step).ceil() * step;
-        while t <= t1 {
-            let x = x_of(t);
-            painter.line_segment([Pos2::new(x, ruler.bottom() - 5.0), Pos2::new(x, ruler.bottom())], Stroke::new(1.0, Color32::from_gray(110)));
-            painter.text(Pos2::new(x + 3.0, ruler.top()), Align2::LEFT_TOP, fmt_time_short(t, step), FontId::monospace(11.0), Color32::from_gray(140));
-            painter.line_segment([Pos2::new(x, wave.top()), Pos2::new(x, level.bottom())], Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 8)));
-            t += step;
-        }
-
-        let slices = self.slices();
-        for lane in [wave, level] {
-            painter.rect_filled(lane, 3.0, LANE_BG);
-        }
-        // Track backgrounds, pauses and the parts outside the music.
-        for (i, (s, e)) in slices.iter().enumerate() {
-            let a = x_of(*s).max(wave.left());
-            let b = x_of(*e).min(wave.right());
-            if b > a {
-                let tint = if i % 2 == 0 { Color32::from_rgba_unmultiplied(86, 190, 196, 14) } else { Color32::from_rgba_unmultiplied(240, 165, 64, 12) };
-                painter.rect_filled(Rect::from_x_y_ranges(a..=b, wave.y_range()), 0.0, tint);
-            }
-        }
-        let shade = Color32::from_rgba_unmultiplied(0, 0, 0, 120);
-        let mut outside = vec![(0.0, self.side_start), (self.side_end, dur)];
-        outside.extend(slices.windows(2).map(|w| (w[0].1, w[1].0)));
-        for (a, b) in outside {
-            let (xa, xb) = (x_of(a).max(wave.left()), x_of(b).min(wave.right()));
-            if xb > xa {
-                painter.rect_filled(Rect::from_x_y_ranges(xa..=xb, wave.y_range()), 0.0, shade);
-            }
-        }
-        // Detected pauses (from where the pause begins to the cut).
-        for c in &self.cuts {
-            if c.manual {
-                continue;
-            }
-            let (xa, xb) = (x_of(c.gap_start).max(wave.left()), x_of(c.pos).min(wave.right()));
-            if xb > xa {
-                let col = Self::cut_color(c);
-                painter.rect_filled(Rect::from_x_y_ranges(xa..=xb, level.y_range()), 0.0, col.gamma_multiply(0.18));
-            }
-        }
-
-        // Lower band: spectrogram (as iZotope RX shows it below the waveform); the
-        // waveform is drawn over it unless the slider is at the spectrogram end.
-        let show_spec = self.spectro_mix > 0.0;
-        let show_wave = self.spectro_mix < 1.0;
-        if show_spec {
-            self.draw_spectro(ui, level, t0, t1, 1.0);
-        }
-        if show_wave {
-            self.draw_wave(&painter, level, t0, t1, 1.0 - self.spectro_mix);
-        }
-        self.draw_level(&painter, level, t0, t1);
-
-        // Interaction.
-        let resp = ui.interact(Rect::from_min_max(wave.min, level.max), ui.scope_id().with("wave"), Sense::click_and_drag());
-        let slices = self.slices();
-        let handles: Vec<(Handle, f64)> = slices
-            .iter()
-            .enumerate()
-            .flat_map(|(i, r)| [(Handle::Start(i), r.0), (Handle::End(i), r.1)])
-            .collect();
-        // The flags are handles too: start flags hang right of their line, end flags left,
-        // cut flags sit at the bottom, so close markers can each be grabbed by their flag.
-        let flag_rect = |h: Handle, t: f64| -> Rect {
-            let x = x_of(t);
-            match h {
-                Handle::Start(_) => Rect::from_min_size(Pos2::new(x, wave.top() + 2.0), Vec2::new(FLAG_W, 16.0)),
-                Handle::End(_) => Rect::from_min_size(Pos2::new(x - FLAG_W, wave.top() + 2.0), Vec2::new(FLAG_W, 16.0)),
-            }
         };
-        let near = |p: Pos2| -> Option<Handle> {
-            if let Some((h, _)) = handles.iter().rev().find(|(h, t)| flag_rect(*h, *t).expand(2.0).contains(p)) {
-                return Some(*h);
-            }
-            handles
-                .iter()
-                .map(|(h, t)| (*h, (x_of(*t) - p.x).abs()))
-                .filter(|(_, d)| *d <= 6.0)
-                .min_by(|a, b| a.1.total_cmp(&b.1))
-                .map(|(h, _)| h)
-        };
-        let hover = resp.hover_pos().and_then(near);
-        if let Some(h) = hover {
-            let tip = match h {
-                Handle::Start(0) => "Start of track 01 – drag to move".to_string(),
-                Handle::Start(i) => format!("Start of track {:02} – drag to move, right-click to join it with track {:02}", i + 1, i),
-                Handle::End(i) => format!("End of track {:02} – drag to move", i + 1),
-            };
-            resp.clone().on_hover_text_at_pointer(tip);
-        }
-        if hover.is_some() || matches!(self.drag, Some(Drag::Handle(_))) {
-            ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
-        }
-        if resp.drag_started() {
-            if let Some(p) = resp.interact_pointer_pos() {
-                self.drag = Some(match near(p) {
-                    Some(h) => Drag::Handle(h),
-                    None => Drag::Pan { view_start: self.view_start, x: p.x },
-                });
-            }
-        }
-        if resp.dragged() {
-            if let (Some(p), Some(d)) = (resp.interact_pointer_pos(), self.drag) {
-                let t = t_of(p.x).clamp(0.0, dur);
-                match d {
-                    Drag::Pan { view_start, x } => {
-                        self.view_start = view_start - ((p.x - x) / wave.width()) as f64 * self.view_len;
-                        self.clamp_view();
-                    }
-                    Drag::Handle(Handle::Start(i)) => {
-                        // A start marker may not cross the previous end or its own end.
-                        let slices = self.slices();
-                        let my_end = slices.get(i).map(|r| r.1).unwrap_or(self.side_end);
-                        let prev_end = if i == 0 { 0.0 } else { slices.get(i - 1).map(|r| r.1).unwrap_or(0.0) };
-                        self.set_start(i, Some(t.max(prev_end).min(my_end - 0.2).max(0.0)));
-                        self.selected = Some(i.saturating_sub(1));
-                        self.edited = true;
-                    }
-                    Drag::Handle(Handle::End(i)) => {
-                        let slices = self.slices();
-                        let my_start = slices.get(i).map(|r| r.0).unwrap_or(self.side_start);
-                        let next_start = slices.get(i + 1).map(|r| r.0).unwrap_or(dur);
-                        self.set_end(i, Some(t.min(next_start).max(my_start + 0.2)));
-                        self.selected = Some(i.saturating_sub(1));
-                        self.edited = true;
-                    }
-                }
-            }
-        }
-        if resp.drag_stopped() {
-            self.drag = None;
-        }
-        if resp.double_clicked() {
-            if let Some(p) = resp.interact_pointer_pos() {
-                self.add_cut(t_of(p.x));
-            }
-        } else if resp.clicked() {
-            if let Some(p) = resp.interact_pointer_pos() {
-                match near(p) {
-                    Some(Handle::Start(i)) | Some(Handle::End(i)) => {
-                        self.selected = Some(i.saturating_sub(1));
-                        self.player.seek(self.slices()[i.min(self.slices().len() - 1)].0);
-                    }
-                    _ => {
-                        self.selected = None;
-                        let t = t_of(p.x).clamp(0.0, dur);
-                        if self.player.is_playing() {
-                            self.player.play_range(t, None);
-                        } else {
-                            self.player.seek(t);
-                        }
-                    }
-                }
-            }
-        }
-        if resp.secondary_clicked() {
-            // Right-click on a track start joins the track with the one before it.
-            if let Some(Handle::Start(i)) = resp.interact_pointer_pos().and_then(near) {
-                if i > 0 {
-                    self.remove_cut(i - 1);
-                }
-            }
-        }
-        if resp.hovered() {
-            let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta()));
-            if let Some(p) = resp.hover_pos() {
-                if scroll.y != 0.0 {
-                    self.zoom_at(t_of(p.x), (-(scroll.y as f64) * 0.003).exp());
-                }
-                if zoom != 1.0 {
-                    self.zoom_at(t_of(p.x), 1.0 / zoom as f64);
-                }
-            }
-            if scroll.x != 0.0 {
-                self.view_start -= scroll.x as f64 / px_per_s;
-                self.clamp_view();
-            }
-        }
-
-        // Start and end markers of every track, cut lines and playhead on top.
-        let (t0, t1) = (self.view_start, self.view_start + self.view_len);
-        let x_of = |t: f64| wave.left() + ((t - t0) / (t1 - t0)) as f32 * wave.width();
         let slices = self.slices();
-        for (i, r) in slices.iter().enumerate() {
-            for (h, t, col, dir) in [(Handle::Start(i), r.0, MANUAL, 1.0), (Handle::End(i), r.1, ACCENT, -1.0)] {
-                let x = x_of(t);
-                if !(wave.left()..=wave.right()).contains(&x) {
-                    continue;
-                }
-                let sel = hover == Some(h) || (self.selected == Some(i) && h == Handle::Start(i));
-                let w = if sel { 3.0 } else { 2.0 };
-                painter.line_segment([Pos2::new(x, wave.top()), Pos2::new(x, level.bottom())], Stroke::new(w, col));
-                let flag = Rect::from_min_size(Pos2::new(if dir > 0.0 { x } else { x - FLAG_W }, wave.top() + 2.0), Vec2::new(FLAG_W, 16.0));
-                painter.rect_filled(flag, 3.0, col);
-                if hover == Some(h) {
-                    painter.rect_stroke(flag.expand(1.0), 3.0, Stroke::new(1.5, Color32::WHITE), StrokeKind::Outside);
-                }
-                painter.text(flag.center(), Align2::CENTER_CENTER, format!("{}{}", if dir > 0.0 { "▶ " } else { "◀ " }, fmt_time(t)), FontId::monospace(10.0), Color32::BLACK);
-            }
+        if let Some(r) = slices.get(i) {
+            let prev_end = if i == 0 { 0.0 } else { slices.get(i - 1).map(|x| x.1).unwrap_or(0.0) };
+            let t = t.max(prev_end).min(r.1 - 0.2).max(0.0);
+            self.set_start(i, Some(t));
+            self.edited = true;
         }
-        // Drawn after the spectrogram so it stays readable.
-        for (i, (s, e)) in slices.iter().enumerate() {
-            // Track number and title at the bottom of its region; the number's colour says
-            // how sure the pause before it is (green sure, yellow check, blue by hand).
-            let lx = x_of(*s).max(wave.left());
-            if lx < wave.right() - 30.0 && x_of(*e) > wave.left() + 10.0 {
-                let col = if i == 0 { SURE } else { self.cuts.get(i - 1).map(Self::cut_color).unwrap_or(SURE) };
-                let badge = Rect::from_min_size(Pos2::new(lx + 4.0, wave.bottom() - 20.0), Vec2::new(22.0, 18.0));
-                painter.rect_filled(badge, 3.0, col);
-                painter.text(badge.center(), Align2::CENTER_CENTER, format!("{:02}", i + 1), FontId::monospace(11.0), Color32::BLACK);
-                let title = self.titles.get(i).map(String::as_str).unwrap_or("");
-                let room = (x_of(*e).min(wave.right()) - badge.right() - 10.0).max(0.0);
-                let max_chars = (room / 7.0) as usize;
-                if max_chars >= 4 {
-                    let shown: String = if title.chars().count() > max_chars { title.chars().take(max_chars - 1).chain(['…']).collect() } else { title.to_string() };
-                    painter.text(Pos2::new(badge.right() + 5.0, badge.center().y), Align2::LEFT_CENTER, shown, FontId::proportional(12.0), Color32::from_gray(210));
-                }
-            }
-        }
-        let ph = self.player.position();
-        let x = x_of(ph);
-        if (wave.left()..=wave.right()).contains(&x) {
-            painter.line_segment([Pos2::new(x, wave.top()), Pos2::new(x, level.bottom())], Stroke::new(1.5, Color32::WHITE));
-        }
-        if let Some(p) = resp.hover_pos() {
-            let t = t_of(p.x);
-            painter.text(Pos2::new(p.x + 8.0, level.top() + 4.0), Align2::LEFT_TOP, fmt_time(t), FontId::monospace(11.0), Color32::from_gray(200));
-        }
-        painter.text(Pos2::new(level.right() - 6.0, level.bottom() - 4.0), Align2::RIGHT_BOTTOM, "Level (click-proof)", FontId::proportional(11.0), Color32::from_gray(140));
     }
 
-    /// The spectrogram in the wave lane as one image (not single cells, which would be
-    /// far too many draw calls): one pixel column per visible time slice, logarithmic
-    /// frequency scale (low at the bottom), colours like iZotope RX.
-    fn draw_spectro(&self, ui: &mut egui::Ui, rect: Rect, t0: f64, t1: f64, alpha: f32) {
-        let Some(sp) = &self.spectro else { return };
-        if alpha <= 0.0 || rect.width() < 1.0 || rect.height() < 1.0 {
+    /// Applies an end time typed into the table or the inspector.
+    fn type_end(&mut self, i: usize, text: &str) {
+        let Some(t) = parse_time_input(text) else {
+            self.status = format!("\"{text}\" is not a time. Use m:ss, h:mm:ss or seconds.");
             return;
-        }
-        let cols = rect.width().max(1.0) as usize;
-        let rows = rect.height().max(1.0) as usize;
-        let mut pixels = vec![Color32::TRANSPARENT; cols * rows];
-        for px in 0..cols {
-            let ta = t0 + (t1 - t0) * px as f64 / cols as f64;
-            let tb = t0 + (t1 - t0) * (px + 1) as f64 / cols as f64;
-            let ca = (ta / SPEC_HOP_S) as usize;
-            let cb = ((tb / SPEC_HOP_S) as usize).clamp(ca + 1, sp.cols);
-            for py in 0..rows {
-                // Row 0 of the picture is the top = highest frequency.
-                let b = ((rows - 1 - py) as f64 * (sp.rows - 1) as f64 / (rows - 1).max(1) as f64).round() as usize;
-                let mut v = f32::MIN;
-                for c in ca..cb {
-                    v = v.max(sp.db[c * sp.rows + b]);
-                }
-                if v <= -90.0 {
-                    continue;
-                }
-                pixels[py * cols + px] = Self::spectro_color(v, (alpha * 255.0).round() as u8);
-            }
-        }
-        let image = egui::ColorImage::new([cols, rows], pixels);
-        let texture = ui.ctx().load_texture("spectrogram", image, egui::TextureOptions::NEAREST);
-        let uv = egui::Rect::from_min_max(egui::Pos2::new(0.0, 0.0), egui::Pos2::new(1.0, 1.0));
-        ui.painter_at(rect).image(texture.id(), rect, uv, Color32::WHITE);
-        // Frequency labels on the left edge.
-        ui.painter_at(rect).text(Pos2::new(rect.left() + 6.0, rect.bottom() - 4.0), Align2::LEFT_BOTTOM, "100 Hz", FontId::proportional(10.0), Color32::from_gray(200));
-        ui.painter_at(rect).text(Pos2::new(rect.left() + 6.0, rect.top() + 4.0), Align2::LEFT_TOP, "10 kHz", FontId::proportional(10.0), Color32::from_gray(200));
-    }
-
-    fn spectro_color(v: f32, alpha: u8) -> Color32 {
-        let c = Spectro::color(v);
-        Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha)
-    }
-
-    fn overview_ui(&mut self, ui: &mut egui::Ui, rect: Rect, dur: f64) {
-        let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 3.0, LANE_BG);
-        let Some(peaks) = &self.peaks else { return };
-        let Some(a) = &self.audio else { return };
-        let n = peaks.data.len();
-        let cols = rect.width().max(1.0) as usize;
-        let mid = rect.center().y;
-        let h = rect.height() / 2.0 - 2.0;
-        for px in 0..cols {
-            let b0 = px * n / cols;
-            let b1 = ((px + 1) * n / cols).max(b0 + 1).min(n);
-            let (mut lo, mut hi) = (0f32, 0f32);
-            for p in &peaks.data[b0..b1] {
-                lo = lo.min(p[0]);
-                hi = hi.max(p[1]);
-            }
-            let x = rect.left() + px as f32 + 0.5;
-            painter.line_segment([Pos2::new(x, mid - hi * h), Pos2::new(x, mid - lo * h)], Stroke::new(1.0, WAVE_DIM));
-        }
-        let x_of = |t: f64| rect.left() + (t / dur) as f32 * rect.width();
-        for c in &self.cuts {
-            let x = x_of(c.pos);
-            painter.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())], Stroke::new(1.5, Self::cut_color(c)));
-        }
-        let view = Rect::from_x_y_ranges(x_of(self.view_start)..=x_of(self.view_start + self.view_len).max(x_of(self.view_start) + 3.0), rect.y_range());
-        painter.rect_filled(view, 2.0, Color32::from_rgba_unmultiplied(255, 255, 255, 18));
-        painter.rect_stroke(view, 2.0, Stroke::new(1.0, ACCENT), StrokeKind::Inside);
-        let px = x_of(self.player.position());
-        painter.line_segment([Pos2::new(px, rect.top()), Pos2::new(px, rect.bottom())], Stroke::new(1.0, Color32::WHITE));
-        let _ = a;
-        let resp = ui.interact(rect, ui.scope_id().with("overview"), Sense::click_and_drag());
-        if resp.clicked() || resp.dragged() {
-            if let Some(p) = resp.interact_pointer_pos() {
-                let t = ((p.x - rect.left()) / rect.width()) as f64 * dur;
-                self.view_start = t - self.view_len / 2.0;
-                self.clamp_view();
-            }
+        };
+        let slices = self.slices();
+        if let Some(r) = slices.get(i) {
+            let next_start = slices.get(i + 1).map(|x| x.0).unwrap_or(self.duration());
+            let t = t.min(next_start).max(r.0 + 0.2);
+            self.set_end(i, Some(t));
+            self.edited = true;
         }
     }
 
-    fn draw_wave(&self, painter: &egui::Painter, rect: Rect, t0: f64, t1: f64, alpha: f32) {
-        let (Some(a), Some(peaks)) = (&self.audio, &self.peaks) else { return };
-        let wave_col = Color32::from_rgba_unmultiplied(WAVE.r(), WAVE.g(), WAVE.b(), (alpha * 255.0).round() as u8);
-        let rate = a.rate as f64;
-        let ch = a.channels;
-        let frames = a.frames();
-        let mid = rect.center().y;
-        let h = rect.height() / 2.0 - 4.0;
-        let cols = rect.width().max(1.0) as usize;
-        painter.line_segment([Pos2::new(rect.left(), mid), Pos2::new(rect.right(), mid)], Stroke::new(1.0, Color32::from_gray(50)));
-        let mut prev: Option<Pos2> = None;
-        let per_px = (t1 - t0) * rate / cols as f64;
-        for px in 0..cols {
-            let fa = ((t0 + (t1 - t0) * px as f64 / cols as f64) * rate).max(0.0) as usize;
-            let fb = ((t0 + (t1 - t0) * (px + 1) as f64 / cols as f64) * rate) as usize;
-            if fa >= frames {
-                break;
-            }
-            let fb = fb.clamp(fa + 1, frames);
-            let x = rect.left() + px as f32 + 0.5;
-            if per_px < 2.0 {
-                // Very close zoom: draw the sample curve.
-                let v = a.samples[fa * ch..fa * ch + ch].iter().sum::<f32>() / ch as f32;
-                let p = Pos2::new(x, mid - v * h);
-                if let Some(q) = prev {
-                    painter.line_segment([q, p], Stroke::new(1.5, wave_col));
-                }
-                prev = Some(p);
-                continue;
-            }
-            let (mut lo, mut hi) = (0f32, 0f32);
-            if fb - fa >= PEAK_BLOCK * 2 {
-                for p in &peaks.data[fa / PEAK_BLOCK..(fb / PEAK_BLOCK).min(peaks.data.len())] {
-                    lo = lo.min(p[0]);
-                    hi = hi.max(p[1]);
-                }
-            } else {
-                for v in &a.samples[fa * ch..fb * ch] {
-                    lo = lo.min(*v);
-                    hi = hi.max(*v);
-                }
-            }
-            painter.line_segment([Pos2::new(x, mid - hi * h), Pos2::new(x, mid - lo * h - 0.5)], Stroke::new(1.0, wave_col));
+    /// Joins track `i` with the one before it (removes its start).
+    fn join_with_previous(&mut self, i: usize) {
+        if i > 0 {
+            self.remove_cut(i - 1);
         }
-    }
-
-    fn draw_level(&self, painter: &egui::Painter, rect: Rect, t0: f64, t1: f64) {
-        let Some(an) = &self.analysis else { return };
-        let lo = an.floor_db - 8.0;
-        let hi = (an.music_db + 12.0).max(lo + 30.0);
-        let y_of = |db: f32| rect.bottom() - ((db - lo) / (hi - lo)).clamp(0.0, 1.0) * rect.height();
-        let cols = rect.width().max(1.0) as usize;
-        let n = an.db.len();
-        let mut pts = Vec::with_capacity(cols);
-        for px in 0..cols {
-            let ia = ((t0 + (t1 - t0) * px as f64 / cols as f64) / HOP_S) as usize;
-            let ib = ((t0 + (t1 - t0) * (px + 1) as f64 / cols as f64) / HOP_S) as usize;
-            if ia >= n {
-                break;
-            }
-            let ib = ib.clamp(ia + 1, n);
-            let v = an.db[ia..ib].iter().copied().fold(f32::MIN, f32::max);
-            pts.push(Pos2::new(rect.left() + px as f32 + 0.5, y_of(v)));
-        }
-        painter.add(Shape::line(pts, Stroke::new(1.5, Color32::from_rgb(170, 200, 210))));
-        let yf = y_of(an.floor_db);
-        painter.extend(Shape::dashed_line(&[Pos2::new(rect.left(), yf), Pos2::new(rect.right(), yf)], Stroke::new(1.0, Color32::from_gray(110)), 4.0, 4.0));
-        painter.text(Pos2::new(rect.left() + 140.0, yf - 2.0), Align2::LEFT_BOTTOM, format!("Groove noise {:.0} dB", an.floor_db), FontId::proportional(11.0), Color32::from_gray(140));
-        let yt = y_of(self.threshold_db);
-        painter.line_segment([Pos2::new(rect.left(), yt), Pos2::new(rect.right(), yt)], Stroke::new(1.5, ACCENT));
-        painter.text(Pos2::new(rect.left() + 140.0, yt - 2.0), Align2::LEFT_BOTTOM, format!("Threshold {:.0} dB", self.threshold_db), FontId::proportional(11.0), ACCENT);
     }
 
     fn handle_input(&mut self, ctx: &egui::Context) {
@@ -1834,15 +1090,19 @@ impl SlicerApp {
         if let Some(p) = dropped.into_iter().next() {
             self.start_loading(p);
         }
+        // Never take keys away from a text field or another focused control.
         if self.audio.is_none() || ctx.memory(|m| m.focused().is_some()) {
             return;
         }
-        let (space, del, m, home) = ctx.input(|i| {
+        let (space, del, m, home, up, down, esc) = ctx.input(|i| {
             (
                 i.key_pressed(egui::Key::Space),
                 i.key_pressed(egui::Key::Delete),
                 i.key_pressed(egui::Key::M),
                 i.key_pressed(egui::Key::Home),
+                i.key_pressed(egui::Key::ArrowUp),
+                i.key_pressed(egui::Key::ArrowDown),
+                i.key_pressed(egui::Key::Escape),
             )
         });
         if space {
@@ -1850,7 +1110,7 @@ impl SlicerApp {
         }
         if del {
             if let Some(i) = self.selected {
-                self.remove_cut(i);
+                self.join_with_previous(i);
             }
         }
         if m {
@@ -1858,6 +1118,20 @@ impl SlicerApp {
         }
         if home {
             self.player.seek(self.side_start);
+        }
+        let n = self.cuts.len() + 1;
+        if up {
+            let i = self.selected.map(|i| i.saturating_sub(1)).unwrap_or(0);
+            self.select_track(Some(i), true);
+            self.scroll_table_to = Some(i);
+        }
+        if down {
+            let i = self.selected.map(|i| (i + 1).min(n - 1)).unwrap_or(0);
+            self.select_track(Some(i), true);
+            self.scroll_table_to = Some(i);
+        }
+        if esc {
+            self.selected = None;
         }
     }
 
@@ -1882,32 +1156,48 @@ impl SlicerApp {
 
 impl eframe::App for SlicerApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        use crate::ui::theme::{color, metric};
+        use egui::{Frame, Margin};
         let ctx = ui.ctx().clone();
+        if self.emulate_focus {
+            ctx.input_mut(|i| i.focused = true);
+        }
         self.poll_jobs();
+        self.sync_detection();
         self.handle_input(&ctx);
 
-        egui::Panel::top("top").show(ui, |ui| {
-            ui.add_space(4.0);
-            self.top_bar(ui);
-            ui.add_space(4.0);
-        });
-        egui::Panel::bottom("status").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                if self.loading.is_some() || self.export_job.is_some() {
-                    ui.spinner();
-                }
-                ui.label(RichText::new(&self.status).small());
-            });
-        });
-        egui::Panel::left("settings").resizable(false).exact_size(320.0).show(ui, |ui| {
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.settings_panel(ui));
-        });
-        if self.audio.is_some() {
-            egui::Panel::bottom("tracks").resizable(true).default_size(250.0).show(ui, |ui| self.track_table(ui));
+        egui::Panel::top("toolbar")
+            .exact_size(48.0)
+            .frame(Frame::new().fill(color::SURFACE).inner_margin(Margin::symmetric(12, 0)))
+            .show(ui, |ui| self.toolbar(ui));
+        egui::Panel::bottom("status")
+            .exact_size(28.0)
+            .frame(Frame::new().fill(color::SURFACE).inner_margin(Margin::symmetric(12, 0)))
+            .show(ui, |ui| self.status_bar(ui));
+        if self.show_inspector {
+            egui::Panel::right("inspector")
+                .resizable(true)
+                .default_size(metric::INSPECTOR_W)
+                .size_range(metric::INSPECTOR_MIN_W..=metric::INSPECTOR_MAX_W)
+                .frame(Frame::new().fill(color::SURFACE).inner_margin(Margin { left: 12, right: 4, top: 0, bottom: 0 }))
+                .show(ui, |ui| self.inspector(ui));
         }
-        egui::CentralPanel::default().show(ui, |ui| self.wave_area(ui));
+        egui::CentralPanel::no_frame().show(ui, |ui| {
+            if self.audio.is_some() {
+                egui::Panel::bottom("tracks")
+                    .resizable(true)
+                    .default_size(260.0)
+                    .size_range(140.0..=640.0)
+                    .frame(Frame::new().fill(color::SURFACE).inner_margin(Margin { left: 12, right: 12, top: 6, bottom: 0 }))
+                    .show(ui, |ui| self.track_table(ui));
+                self.wave_area(ui);
+            } else {
+                self.empty_state(ui);
+            }
+        });
+        self.drop_overlay(&ctx);
 
-        if self.player.is_playing() || self.loading.is_some() || self.export_job.is_some() {
+        if self.player.is_playing() || self.loading.is_some() || self.export_job.is_some() || self.discogs_job.is_some() {
             ctx.request_repaint();
         }
         self.screenshot_step(&ctx);
@@ -1927,12 +1217,6 @@ fn save_png(path: &Path, img: &egui::ColorImage) -> Result<(), String> {
     w.write_image_data(&bytes).map_err(|e| e.to_string())
 }
 
-
-/// Short time for the editable fields: "m:ss" (no hundredths).
-fn fmt_time_input(t: f64) -> String {
-    let s = t.max(0.0).round() as u64;
-    format!("{}:{:02}", s / 60, s % 60)
-}
 
 /// Reads a time typed by hand: "m:ss", "h:mm:ss", "ss" or "ss.s".
 fn parse_time_input(s: &str) -> Option<f64> {
