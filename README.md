@@ -214,8 +214,10 @@ LosslessCut gives clean tracks too.
 - Tracks that flow into each other without a pause (a segue) cannot be found by
   level; set a cut by hand there (double-click).
 - Very short pieces (under about 30 s) with short pauses may need a hand-set cut.
-- Whether LosslessCut opens the `-proj.llc` automatically was not verified; if not,
-  import the `.cue` there.
+- LosslessCut loading the `-proj.llc` on its own is documented by LosslessCut (a
+  project file named `<name>-proj.llc` beside the media file is loaded when the file
+  is opened), but it was not tested here with your installed version; if the segments
+  do not appear, import the `.cue` there.
 
 ## Building from source
 
