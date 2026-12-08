@@ -159,7 +159,8 @@ these environment variables select other states, without which nothing changes:
 - `VINYL_SLICER_SHOT_SIZE=960x600` (minimum window)
 - `VINYL_SLICER_SHOT_ZOOM=1.5` (enlarged UI zoom; 0.5-3)
 - `VINYL_SLICER_SHOT_STATE` (comma separated): `empty`, `loading`, `error`, `none`
-  (no selection), `detection` (detection group open, save group closed; level curve
+  (no selection), `gap` (timeline zoomed onto the longest pause, playhead in the
+  gap, the track after it selected), `detection` (detection group open, save group closed; level curve
   and spectrogram on, which is the standard view since 2026-12-07), `export` (export
   running), `results` (cut list error and finished export), `history` (a start flag
   moved and undone again: both toolbar steps enabled, the status bar says

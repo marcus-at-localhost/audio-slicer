@@ -8,6 +8,10 @@ Vinyl Slicer detects the pauses between tracks on a digitized vinyl side and wri
 
 It ships as a single portable executable with both an interactive desktop editor for reviewing and refining cuts and a command-line interface for batch-processing folders.
 
+![Demo side zoomed into the pause between track 03 and track 04](docs/editor-gap.png)
+
+The built-in demo side, zoomed into a pause. The orange flag is where track 03 ends, the teal flag is where track 04 starts, and the shaded band between them is the gap the detection found. The white curve is the click-proof level: it falls through the pause and stays under the threshold. The bar along the top is the whole side; the bright window on it is the part in view.
+
 ## Features
 
 - **Click-proof pause detection.** Band-limited median filtering ignores vinyl crackle, pops, and locked run-out grooves while adapting to each side's noise floor.

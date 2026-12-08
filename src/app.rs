@@ -449,8 +449,8 @@ impl SlicerApp {
 
     /// The demo state that `--screenshot` captures. For design review,
     /// VINYL_SLICER_SHOT_STATE picks other states (comma separated: empty, loading,
-    /// error, none, detection, export, results, focus) and VINYL_SLICER_SHOT_ZOOM an
-    /// enlarged UI scale; see docs/ui-design.md. Without them nothing changes.
+    /// error, none, gap, detection, export, results, focus) and VINYL_SLICER_SHOT_ZOOM
+    /// an enlarged UI scale; see docs/ui-design.md. Without them nothing changes.
     fn screenshot_state(&mut self, ctx: &egui::Context) {
         let states = std::env::var("VINYL_SLICER_SHOT_STATE").unwrap_or_default().to_ascii_lowercase();
         let has = |s: &str| states.split(',').any(|x| x.trim() == s);
@@ -480,6 +480,19 @@ impl SlicerApp {
         self.player.seek(41.3);
         if !has("none") {
             self.selected = Some(2);
+        }
+        if has("gap") {
+            // The timeline is zoomed onto the longest pause, with music on both
+            // sides, so a picture can show the two flags and the shaded gap.
+            let zoom = self.cuts.iter().enumerate().max_by(|(_, a), (_, b)| {
+                (a.pos - a.gap_start).partial_cmp(&(b.pos - b.gap_start)).unwrap_or(std::cmp::Ordering::Equal)
+            }).map(|(i, cut)| (i, cut.gap_start, cut.pos));
+            if let Some((i, gap_start, pos)) = zoom {
+                let pad = 7.0;
+                self.show_range(gap_start - pad, pos + pad);
+                self.player.seek((gap_start + pos) * 0.5);
+                self.selected = Some(i + 1);
+            }
         }
         if has("history") {
             // A moved start flag, taken back: the status bar says so and both
