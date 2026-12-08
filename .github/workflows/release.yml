@@ -25,11 +25,28 @@ jobs:
       - name: Build
         run: cargo build --release --locked
 
+      # The release text is the version's section of CHANGELOG.md; a tag without one
+      # stops here, so no version goes out without its notes.
+      - name: Release notes
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart('v')
+          $lines = Get-Content CHANGELOG.md -Encoding utf8
+          $start = [Array]::FindIndex($lines, [Predicate[string]]{ param($l) $l -match "^## \[$([regex]::Escape($version))\]" })
+          if ($start -lt 0) { throw "CHANGELOG.md has no section '## [$version]'" }
+          $end = [Array]::FindIndex($lines, $start + 1, [Predicate[string]]{ param($l) $l -match '^## \[' })
+          if ($end -lt 0) { $end = $lines.Count }
+          $notes = ($lines[($start + 1)..($end - 1)] | Where-Object { $_ -notmatch '^\[[^\]]+\]: ' }) -join "`n"
+          if (-not $notes.Trim()) { throw "The section '## [$version]' in CHANGELOG.md is empty" }
+          Set-Content -Path release-notes.md -Value $notes.Trim() -Encoding utf8NoBOM
+          Get-Content release-notes.md
+
       - name: Package
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item target/release/vinyl-slicer.exe, README.md, LICENSE dist/
+          Copy-Item target/release/vinyl-slicer.exe, README.md, CHANGELOG.md, LICENSE dist/
           Compress-Archive -Path dist/* -DestinationPath vinyl-slicer-windows.zip -Force
 
       - name: Upload build artifact
@@ -43,4 +60,5 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: vinyl-slicer-windows.zip
+          body_path: release-notes.md
           generate_release_notes: true

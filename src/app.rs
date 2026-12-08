@@ -4,6 +4,7 @@
 //! components of `crate::ui`.
 
 mod panels;
+mod updates;
 mod wave;
 
 use std::collections::BTreeMap;
@@ -354,6 +355,10 @@ pub struct SlicerApp {
     /// system focus, and the check window never has it. This pretends it has, so the
     /// focus outline and cursor can be inspected in a picture.
     emulate_focus: bool,
+    /// The Updates group is open.
+    open_updates: bool,
+    /// Check for updates: settings, the last answer and the running check.
+    updates: updates::Updates,
 }
 
 impl SlicerApp {
@@ -371,6 +376,8 @@ impl SlicerApp {
 
     /// A window before anything is loaded.
     fn fresh(screenshot: Option<PathBuf>) -> Self {
+        // The review picture never goes on the network and ignores saved update state.
+        let offline = screenshot.is_some();
         Self {
             audio: None,
             peaks: None,
@@ -435,6 +442,8 @@ impl SlicerApp {
             export_result: None,
             focus_title_once: false,
             emulate_focus: false,
+            open_updates: false,
+            updates: updates::Updates::new(offline),
         }
     }
 
@@ -502,6 +511,15 @@ impl SlicerApp {
         if has("focus") {
             self.focus_title_once = true;
             self.emulate_focus = true;
+        }
+        if has("update") {
+            // A newer version was found by the background check: the note in the status
+            // bar and the open Updates group with its release notes (no network).
+            self.open_save = false;
+            self.open_updates = true;
+            self.updates.scroll_to = true;
+            self.updates.prefs.last_check = 1_796_720_400; // 2026-12-08 09:00 UTC
+            self.updates.found = Some(updates::demo_found());
         }
     }
 
@@ -1313,6 +1331,7 @@ impl eframe::App for SlicerApp {
             ctx.input_mut(|i| i.focused = true);
         }
         self.poll_jobs();
+        self.poll_updates(&ctx);
         self.sync_detection();
         self.handle_input(&ctx);
 
@@ -1346,8 +1365,9 @@ impl eframe::App for SlicerApp {
             }
         });
         self.drop_overlay(&ctx);
+        self.route_links(&ctx);
 
-        if self.player.is_playing() || self.loading.is_some() || self.export_job.is_some() || self.discogs_job.is_some() {
+        if self.player.is_playing() || self.loading.is_some() || self.export_job.is_some() || self.discogs_job.is_some() || self.updates.job.is_some() {
             ctx.request_repaint();
         }
         self.screenshot_step(&ctx);

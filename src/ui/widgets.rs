@@ -19,6 +19,8 @@ pub enum Tone {
     Warning,
     Error,
     Manual,
+    /// A newer version of the program is available (accent, download symbol).
+    Update,
 }
 
 impl Tone {
@@ -29,6 +31,7 @@ impl Tone {
             Tone::Warning => color::WARNING,
             Tone::Error => color::ERROR,
             Tone::Manual => color::MANUAL,
+            Tone::Update => color::ACCENT,
         }
     }
 
@@ -39,6 +42,7 @@ impl Tone {
             Tone::Warning => icons::WARNING,
             Tone::Error => icons::ERROR,
             Tone::Manual => icons::HAND,
+            Tone::Update => icons::EXPORT,
         }
     }
 }

@@ -15,6 +15,30 @@ Get the latest `vinyl-slicer-windows.zip` from the
 may warn about an unknown publisher the first time ("More info" → "Run anyway"),
 because the program is not code-signed.
 
+## Updates
+
+The Updates group at the bottom of the inspector shows the program's version.
+**Check for updates** asks GitHub at once whether a newer version is published; the
+window stays usable while it asks. With **Check automatically (once a day)** (on
+from the start) the program asks by itself in the background, at most once a day, and
+a note in the status bar announces a newer version. A click on it opens the group with
+what changed in every newer version, a **Download** button that opens the release page
+in the browser, and **Skip this version** for a version you do not want.
+
+To update: download `vinyl-slicer-windows.zip` from the release page, close Vinyl
+Slicer and unpack the new `vinyl-slicer.exe` over the old one. The program never
+downloads or installs anything by itself.
+
+What the check sends and keeps: one request to `api.github.com` for the list of
+releases of this repository, with the program's version in the `User-Agent` — no
+file names, no settings, no token. The answer is kept in
+`%LOCALAPPDATA%\vinyl-slicer\github-releases.json` and the settings (on/off, last
+check, a skipped version) in `%APPDATA%\vinyl-slicer\updates.txt`. A repeated check
+only asks whether the list changed (ETag), which GitHub answers without counting it
+against its limit of 60 anonymous requests per hour.
+
+Every version's changes are listed in [CHANGELOG.md](CHANGELOG.md).
+
 ## Audio formats and ffmpeg
 
 Vinyl Slicer opens WAV, FLAC, AIFF, MP3, M4A/AAC and Ogg Vorbis by itself. ffmpeg
@@ -245,12 +269,12 @@ The program is then at `target/release/vinyl-slicer.exe` (or double-click
 `build-release.cmd`). `cargo test` runs the tests.
 
 The window title shows the program's version: `Vinyl Slicer v` followed by the number
-from the `version` line in `Cargo.toml` (for example `Vinyl Slicer v0.3.0` for this
+from the `version` line in `Cargo.toml` (for example `Vinyl Slicer v0.4.0` for this
 release) — the one place to change it. A compiled program takes the number in when
 it is built, so change the line first and build afterwards.
 
 Dependencies: eframe/egui (window), cpal (playback), symphonia (decoding), hound (WAV),
-flacenc (FLAC), rfd (file dialogs), ureq (Discogs), png (screenshot). The edit history
+flacenc (FLAC), rfd (file dialogs), ureq (Discogs and the update check), png (screenshot). The edit history
 (`src/history.rs`) has no dependencies.
 
 ### Checking the detection after a change
@@ -276,6 +300,11 @@ the built program shows that number in its window title.
 Each finished change to the program gets a new version: the next third number for
 a fix (for example `v0.2.1`), the next second number for a new feature or a new
 look (for example `v0.3.0`).
+
+Before the tag, move the changes from `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md)
+into a section `## [X.Y.Z] - YYYY-MM-DD`. That section becomes the text of the GitHub
+release and is what the program shows under Updates; the release build stops when it
+is missing, and `cargo test` checks that the version in `Cargo.toml` has one.
 
 ## License
 

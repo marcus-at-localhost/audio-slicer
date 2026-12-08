@@ -43,9 +43,14 @@ Preserve the CLI as an independent, supported way to use the same engine.
   person's choice of 2026-12-07; "Wave", "Spectrum" and switching the overlay off
   stay in the View menu.
 - **Inspector** (right, resizable 290-520 px, default 340): the selected track, then
-  the groups "Detection", "Titles & Discogs" and "Save & export".
+  the groups "Detection", "Titles & Discogs", "Save & export" and, last and closed by
+  default, "Updates" (this version, "Check for updates", the daily automatic check,
+  and when a newer version exists: Download, Skip this version and its release notes).
 - **Status bar**: on the left what the program is doing or found (errors in red with
-  the error symbol), on the right the facts of the loaded file.
+  the error symbol), on the right the facts of the loaded file. Left of the facts, a
+  newer version found by the update check is announced ("Version X available", update
+  tone); a click opens the inspector at the Updates group. Nothing else interrupts:
+  no dialog, no pop-up.
 
 ## Visual system
 
@@ -55,7 +60,8 @@ Preserve the CLI as an independent, supported way to use the same engine.
   selected fills; success, warning, error; manual (hand-set boundary); track start
   (teal) and track end (orange); waveform, level curve, threshold and playhead.
 - Status colours always come with a symbol and a text (`widgets::Tone` + `status` /
-  `note`), never with colour alone.
+  `note`), never with colour alone. `Tone::Update` (accent and the download symbol)
+  marks a newer version of the program.
 - A track start is a pennant pointing right, a track end a pennant pointing left: they
   differ by shape and direction, not by colour alone. The selected track's flags and
   the hovered flag show their time; the inspector shows the prominent times of the
@@ -117,6 +123,12 @@ Preserve the CLI as an independent, supported way to use the same engine.
   bar. Overwrites are confirmed; the existing overwrite protections stay.
 - The Discogs token is masked and stored in the Windows user environment, never in a
   project file. Screenshots use the synthetic demo side only.
+- Network work (Discogs, the update check) runs on a background thread and wakes the
+  window when it is done; the window never waits for it. The automatic update check
+  stays silent when it fails (it tries again an hour later); a check started with
+  the button shows its error in the group. `--screenshot` never goes on the network.
+- Links open in the standard browser through `SlicerApp::open_link` (also egui's own
+  `hyperlink_to`, routed there each frame), only for http and https addresses.
 - Minimum window 960 x 600, normal 1440 x 900, enlarged UI zoom: the toolbar becomes
   compact (see Layout), the track table drops the length column below 780 px and then
   shortens the status texts, the inspector keeps its 290 px minimum width and scrolls.
@@ -128,7 +140,10 @@ Preserve the CLI as an independent, supported way to use the same engine.
   are presentation only.
 - `src/app.rs` holds the state and operations (loading, detection, boundaries, Discogs,
   export) and the layout skeleton (panels). `src/app/panels.rs` draws toolbar, status
-  bar, empty state, inspector and track table; `src/app/wave.rs` the waveform workspace.
+  bar, empty state, inspector and track table; `src/app/wave.rs` the waveform workspace;
+  `src/app/updates.rs` the Updates group, the status bar note and the link routing.
+- `src/update.rs` asks GitHub for the releases (ETag cache, settings, version
+  comparison, release notes to plain lines) and knows nothing about the window.
 - `src/history.rs` keeps the states of the cut list for Undo / Redo; it is generic
   and tested on its own, `SlicerApp` saves a `Doc` (cut list, titles, detection
   settings) in it and records a step after every edit.
@@ -150,7 +165,9 @@ these environment variables select other states, without which nothing changes:
   moved and undone again: both toolbar steps enabled, the status bar says
   "Undone: …"),
   `focus` (title field focused; egui paints keyboard focus only in a window that has
-  the system focus, which a check window never has, so this state pretends it has).
+  the system focus, which a check window never has, so this state pretends it has),
+  `update` (a made-up newer version: the status bar note and the open Updates group
+  with example release notes; no network).
 
 ## Adding a feature
 

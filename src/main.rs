@@ -8,6 +8,7 @@ mod ffmpeg;
 mod history;
 mod player;
 mod ui;
+mod update;
 
 use std::path::PathBuf;
 

@@ -27,11 +27,19 @@ each time.
   number (`0.2.1`) for a fix or a small change, the next minor number (`0.3.0`)
   for a new feature or a new look. A change to the text files only is pushed
   without a version.
+- Record every change to the program under `## [Unreleased]` in `CHANGELOG.md`
+  (Keep a Changelog: Added / Changed / Fixed / Removed), in plain words for the
+  person using the program. The program shows these notes under Updates.
 - To publish: set the number in the `version` line of `Cargo.toml` (the window
-  title takes it from there), run `cargo build` so `Cargo.lock` follows, run
-  `cargo test`, commit both files, set an annotated tag `vX.Y.Z` ("Vinyl Slicer
-  vX.Y.Z") and push `main` and the tag. `release.yml` then builds
-  `vinyl-slicer-windows.zip` and attaches it to a GitHub release.
+  title and the update check take it from there), turn `## [Unreleased]` into
+  `## [X.Y.Z] - YYYY-MM-DD` (keep an empty `## [Unreleased]` above it and update the
+  compare links at the bottom), run `cargo build` so `Cargo.lock` follows, run
+  `cargo test` (it fails when the version has no changelog section), commit, set an
+  annotated tag `vX.Y.Z` ("Vinyl Slicer vX.Y.Z") and push `main` and the tag.
+  `release.yml` then builds `vinyl-slicer-windows.zip`, takes the version's
+  changelog section as release text and attaches both to a GitHub release. Never
+  mark a release as pre-release or draft unless it must not reach the people
+  using the program: the update check ignores those.
 - Never publish a version whose build or tests failed. Say in the summary which
   number was published and what it changes.
 - The repository is public (since 2026-12-08), so the builder reads GitHub's

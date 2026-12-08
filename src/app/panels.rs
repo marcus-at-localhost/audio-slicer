@@ -185,6 +185,7 @@ impl SlicerApp {
         let busy = self.loading.is_some() || self.export_job.is_some() || self.discogs_job.is_some();
         let error = self.status.starts_with("Error") || self.status.contains(" is not a time");
         let info = self.audio.as_ref().map(|a| format!("{} · {} Hz · {} bit · {} ch · {}", a.name, a.rate, a.bits, a.channels, fmt_time(a.duration())));
+        let mut badge = false;
         egui::Sides::new().height(28.0).truncate().show(
             ui,
             |ui| {
@@ -201,8 +202,13 @@ impl SlicerApp {
                 if let Some(info) = info {
                     ui.add(Label::new(RichText::new(info).size(size::SMALL).color(color::TEXT_SECONDARY)).truncate());
                 }
+                // A newer version, found by the check: left of the file facts.
+                badge = self.update_badge(ui);
             },
         );
+        if badge {
+            self.show_updates();
+        }
     }
 
     // ------------------------------------------------------------------ empty state
@@ -300,6 +306,18 @@ impl SlicerApp {
             }
             if self.open_save {
                 self.save_section(ui);
+                ui.add_space(space::M);
+            }
+            ui.separator();
+
+            // The program itself: version and "Check for updates".
+            let summary = Some(self.updates_summary());
+            let r = w::section_header(ui, &mut self.open_updates, icons::INFO, "Updates", summary);
+            if std::mem::take(&mut self.updates.scroll_to) {
+                r.scroll_to_me(Some(Align::Min));
+            }
+            if self.open_updates {
+                self.updates_section(ui);
             }
             ui.add_space(space::L);
         });
