@@ -52,3 +52,39 @@ each time.
 - Everything in the repository and its history is public. Never commit
   credentials, tokens, local paths or personal files, and keep `.gitignore`
   covering them.
+
+## Commit messages
+
+Every agent writes the message the same way. English. Plain words. The tool
+that wrote the commit stays out of the subject and the body.
+
+The subject starts with a type and a colon. Refined GitHub draws that type as
+a label on the commit list. Only these types get a label, written in
+lowercase: `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`,
+`build`, `ci`, `chore`, `revert`. A word outside that list, such as `README:`,
+stays ordinary text.
+
+```
+feat: check for updates (0.4.0)
+
+- What a person using the program would notice.
+- What the next agent needs: files, tests, a limit.
+
+Version 0.4.0.
+```
+
+- `feat` is a new feature or a new look (the next minor number). `fix` is a
+  fix or a small change (the next patch number). `docs` is text only and is
+  pushed without a version. `style` means formatting of the code, not the
+  look of the program.
+- An optional scope sits in parentheses and gets its own label:
+  `docs(readme): LosslessCut loads the -proj.llc project file itself`.
+- A blank line, then the body. Dash bullets when there are several points.
+  First what the person would notice, then the files and tests.
+- A published version ends the body with `Version X.Y.Z.` A text-only commit
+  ends with `Text only; the program and its version (X.Y.Z) are unchanged.`
+- One commit per finished change. Never put credentials, tokens, local paths
+  or personal files in the message.
+- Write the message to a temporary file and commit with `git commit -F` that
+  file, so the line breaks survive PowerShell. A `Co-authored-by` trailer the
+  tool adds is fine; it does not replace the body.
