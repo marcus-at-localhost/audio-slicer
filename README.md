@@ -35,7 +35,21 @@ Vinyl Slicer decodes WAV, FLAC, AIFF, MP3, M4A/AAC, and Ogg Vorbis natively. Ins
 - **Additional input formats** such as Opus or WMA.
 - **Original-format export** (`Original` in the GUI, `--format copy` on the CLI), which cuts MP3, M4A, Opus, or FLAC streams without re-encoding.
 
-Place `ffmpeg.exe` next to `vinyl-slicer.exe`, add it to your `PATH`, or locate it once via **Choose ffmpeg.exe...** in the export panel. Windows builds are available from [gyan.dev](https://www.gyan.dev/ffmpeg/builds/).
+#### Option A: Download `ffmpeg.exe` from GitHub Releases (portable)
+
+1. Open [GyanD/codexffmpeg Releases](https://github.com/GyanD/codexffmpeg/releases/latest) (or [FFmpeg-Builds Releases](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/latest)).
+2. Under **Assets**, download the static 64-bit `.zip` archive:
+   - On `GyanD/codexffmpeg`, pick **`ffmpeg-...-essentials_build.zip`** (skip `.7z` archives unless you use 7-Zip, and skip `-shared` builds because they require extra `.dll` files).
+   - On `FFmpeg-Builds`, pick **`ffmpeg-master-latest-win64-gpl.zip`**.
+3. Open the `.zip`, open its `bin` folder, and copy **`ffmpeg.exe`** into the same folder as `vinyl-slicer.exe` (`ffplay.exe` and `ffprobe.exe` are not needed). Alternatively, keep `ffmpeg.exe` anywhere and select it once via **Choose ffmpeg.exe...** in **Save & export**.
+
+#### Option B: Install via Winget (Windows 10/11)
+
+```powershell
+winget install "FFmpeg (Essentials Build)"
+```
+
+Restart Vinyl Slicer (or open a new terminal) afterward so it picks up the updated `PATH`.
 
 ### Build from source
 
@@ -192,7 +206,20 @@ In the inspector under **Titles & Discogs** (or via `--discogs`), enter a releas
 - **Metadata and filenames.** Exported FLAC and stream-copied (`Original`) tracks receive `ALBUM`, `ALBUMARTIST`, `ARTIST`, `TITLE`, `DATE`, `TRACKNUMBER` (continuous across sides), `DISCNUMBER`, `ORGANIZATION`, `GENRE`, `STYLE`, and `DISCOGS_*` tags, named `[disc.]NN - Artist - Title.<ext>`. An optional `Artist\Artist - Year - Album` subfolder can be created in the GUI. WAV exports receive Discogs filenames without embedded tags.
 - **Custom fields.** Manual title edits in the track table override Discogs titles. `Encoded by` and `Rating` can be set under **Your tags** and persist across sessions.
 
-Setting a personal access token in `DISCOGS_TOKEN` (via the inspector or your environment) raises Discogs API rate limits. Lookups also work without a token at a lower rate limit.
+#### Getting a Discogs personal access token
+
+Discogs lookups work without a token at a lower anonymous rate limit (25 requests/minute). Adding a free personal access token raises the limit to 60 requests/minute and avoids rate-limit pauses on multi-artist albums or batch CLI runs:
+
+1. Sign in to (or create) a free account at [discogs.com](https://www.discogs.com/).
+2. Open [Discogs Developer Settings](https://www.discogs.com/settings/developers) (also linked via **Get a token** inside **Titles & Discogs**).
+3. Click **Generate new token**. You do **not** need to click "Create an App" or fill out OAuth details; a personal access token is sufficient.
+4. Copy the generated token string.
+5. **In the desktop editor:** open **Titles & Discogs** in the right-hand inspector, paste the token into **API token**, and click **Save**. Vinyl Slicer stores it as `DISCOGS_TOKEN` in your Windows user environment (`HKCU\Environment`), so both the GUI and future CLI runs use it automatically. Click **Remove** at any time to delete it.
+6. **From PowerShell (without opening the GUI):**
+   ```powershell
+   [Environment]::SetEnvironmentVariable("DISCOGS_TOKEN", "paste_your_token_here", "User")
+   ```
+   Open a new terminal window afterward (or set `$env:DISCOGS_TOKEN = "paste_your_token_here"` for the current session only).
 
 ## Output formats and CUE behavior
 
