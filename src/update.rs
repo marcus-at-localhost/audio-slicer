@@ -17,13 +17,13 @@ use std::time::Duration;
 use serde_json::Value;
 
 /// The repository whose releases are checked.
-pub const REPO: &str = "marcus-at-localhost/audio-slicer";
+pub const REPO: &str = "marcus-at-localhost/vinyl-slicer";
 /// The releases list of the GitHub API (newest first, drafts only for the owner).
-const API_URL: &str = "https://api.github.com/repos/marcus-at-localhost/audio-slicer/releases?per_page=30";
+const API_URL: &str = "https://api.github.com/repos/marcus-at-localhost/vinyl-slicer/releases?per_page=30";
 /// The page with every published version.
-pub const RELEASES_PAGE: &str = "https://github.com/marcus-at-localhost/audio-slicer/releases";
+pub const RELEASES_PAGE: &str = "https://github.com/marcus-at-localhost/vinyl-slicer/releases";
 /// The complete list of changes, version by version.
-pub const CHANGELOG_PAGE: &str = "https://github.com/marcus-at-localhost/audio-slicer/blob/main/CHANGELOG.md";
+pub const CHANGELOG_PAGE: &str = "https://github.com/marcus-at-localhost/vinyl-slicer/blob/main/CHANGELOG.md";
 /// The automatic check runs at most this often (seconds).
 pub const CHECK_EVERY_S: u64 = 24 * 3600;
 
@@ -395,12 +395,12 @@ mod tests {
     }
 
     const LIST: &str = r###"[
-        {"tag_name":"v0.6.0-beta","draft":false,"prerelease":true,"html_url":"https://github.com/marcus-at-localhost/audio-slicer/releases/tag/v0.6.0-beta","body":"x","published_at":"2026-12-30T10:00:00Z"},
-        {"tag_name":"v0.7.0","draft":true,"prerelease":false,"html_url":"https://github.com/marcus-at-localhost/audio-slicer/releases/tag/v0.7.0","body":"x","published_at":null},
-        {"tag_name":"v0.4.1","draft":false,"prerelease":false,"html_url":"https://github.com/marcus-at-localhost/audio-slicer/releases/tag/v0.4.1","body":"fix","published_at":"2026-12-12T09:00:00Z"},
+        {"tag_name":"v0.6.0-beta","draft":false,"prerelease":true,"html_url":"https://github.com/marcus-at-localhost/vinyl-slicer/releases/tag/v0.6.0-beta","body":"x","published_at":"2026-12-30T10:00:00Z"},
+        {"tag_name":"v0.7.0","draft":true,"prerelease":false,"html_url":"https://github.com/marcus-at-localhost/vinyl-slicer/releases/tag/v0.7.0","body":"x","published_at":null},
+        {"tag_name":"v0.4.1","draft":false,"prerelease":false,"html_url":"https://github.com/marcus-at-localhost/vinyl-slicer/releases/tag/v0.4.1","body":"fix","published_at":"2026-12-12T09:00:00Z"},
         {"tag_name":"v0.5.0","draft":false,"prerelease":false,"html_url":"https://evil.example/download","body":"## Added\n- more","published_at":"2026-12-20T09:00:00Z"},
-        {"tag_name":"v0.4.0","draft":false,"prerelease":false,"html_url":"https://github.com/marcus-at-localhost/audio-slicer/releases/tag/v0.4.0","body":"this","published_at":"2026-12-08T09:00:00Z"},
-        {"tag_name":"v0.3.0","draft":false,"prerelease":false,"html_url":"https://github.com/marcus-at-localhost/audio-slicer/releases/tag/v0.3.0","body":"old","published_at":"2026-12-07T23:43:00Z"}
+        {"tag_name":"v0.4.0","draft":false,"prerelease":false,"html_url":"https://github.com/marcus-at-localhost/vinyl-slicer/releases/tag/v0.4.0","body":"this","published_at":"2026-12-08T09:00:00Z"},
+        {"tag_name":"v0.3.0","draft":false,"prerelease":false,"html_url":"https://github.com/marcus-at-localhost/vinyl-slicer/releases/tag/v0.3.0","body":"old","published_at":"2026-12-07T23:43:00Z"}
     ]"###;
 
     #[test]

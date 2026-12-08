@@ -44,7 +44,7 @@ each time.
   number was published and what it changes.
 - The repository is public (since 2026-12-08), so the builder reads GitHub's
   build result itself, without a token:
-  `https://api.github.com/repos/marcus-at-localhost/audio-slicer/releases` and
+  `https://api.github.com/repos/marcus-at-localhost/vinyl-slicer/releases` and
   `.../actions/runs` (and the Releases / Actions pages in a signed-out browser).
   After publishing, check that the "Release" run succeeded and that the release
   carries `vinyl-slicer-windows.zip` before calling the version published; if

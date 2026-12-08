@@ -1,7 +1,7 @@
 # Vinyl Slicer
 
-[![Latest Release](https://img.shields.io/github/v/release/marcus-at-localhost/audio-slicer?label=release)](https://github.com/marcus-at-localhost/audio-slicer/releases/latest)
-[![Release Build](https://github.com/marcus-at-localhost/audio-slicer/actions/workflows/release.yml/badge.svg)](https://github.com/marcus-at-localhost/audio-slicer/actions/workflows/release.yml)
+[![Latest Release](https://img.shields.io/github/v/release/marcus-at-localhost/vinyl-slicer?label=release)](https://github.com/marcus-at-localhost/vinyl-slicer/releases/latest)
+[![Release Build](https://github.com/marcus-at-localhost/vinyl-slicer/actions/workflows/release.yml/badge.svg)](https://github.com/marcus-at-localhost/vinyl-slicer/actions/workflows/release.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 Vinyl Slicer detects the pauses between tracks on a digitized vinyl side and writes non-destructive cut lists or tagged audio files, replacing manual marker placement in tools like iZotope RX or LosslessCut.
@@ -21,7 +21,7 @@ It ships as a single portable executable with both an interactive desktop editor
 
 ### Windows (portable binary)
 
-1. Download `vinyl-slicer-windows.zip` from the [latest release](https://github.com/marcus-at-localhost/audio-slicer/releases/latest).
+1. Download `vinyl-slicer-windows.zip` from the [latest release](https://github.com/marcus-at-localhost/vinyl-slicer/releases/latest).
 2. Extract the archive to any folder and run `vinyl-slicer.exe`.
 
 No installer or external runtime is required. On first launch, Windows SmartScreen may warn about an unrecognized publisher because the binary is not code-signed; click **More info** and **Run anyway**.
@@ -270,7 +270,7 @@ On the 29-side reference set, automatic detection matched the exact track count 
 
 ### Update checks
 
-When **Check automatically (once a day)** is enabled in the **Updates** inspector section (default: on), the desktop app queries `api.github.com/repos/marcus-at-localhost/audio-slicer/releases` in the background at most once per 24 hours. Repeated checks send `If-None-Match` (ETag) so unchanged responses return `304 Not Modified` without consuming GitHub's anonymous rate limit.
+When **Check automatically (once a day)** is enabled in the **Updates** inspector section (default: on), the desktop app queries `api.github.com/repos/marcus-at-localhost/vinyl-slicer/releases` in the background at most once per 24 hours. Repeated checks send `If-None-Match` (ETag) so unchanged responses return `304 Not Modified` without consuming GitHub's anonymous rate limit.
 
 Only the app version in `User-Agent` is transmitted. Vinyl Slicer never downloads or installs updates automatically; clicking **Download** opens the GitHub release page in your browser.
 
