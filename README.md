@@ -1,311 +1,280 @@
 # Vinyl Slicer
 
-Vinyl Slicer finds the pauses between the tracks of a vinyl side and writes a cut
-list, so you no longer have to set the markers in iZotope RX by hand.
+[![Latest Release](https://img.shields.io/github/v/release/marcus-at-localhost/audio-slicer?label=release)](https://github.com/marcus-at-localhost/audio-slicer/releases/latest)
+[![Release Build](https://github.com/marcus-at-localhost/audio-slicer/actions/workflows/release.yml/badge.svg)](https://github.com/marcus-at-localhost/audio-slicer/actions/workflows/release.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-It is one program with two faces: a window for checking and correcting the cuts by
-hand, and a command line for whole folders in one go.
+Vinyl Slicer detects the pauses between tracks on a digitized vinyl side and writes non-destructive cut lists or tagged audio files, replacing manual marker placement in tools like iZotope RX or LosslessCut.
 
-## Download
+It ships as a single portable executable with both an interactive desktop editor for reviewing and refining cuts and a command-line interface for batch-processing folders.
 
-Get the latest `vinyl-slicer-windows.zip` from the
-[Releases page](https://github.com/marcus-at-localhost/audio-slicer/releases)
-(under the release marked "Latest"; no sign-in needed), unzip it and double-click
-`vinyl-slicer.exe`. It needs nothing else — no installer, no extra files. Windows
-may warn about an unknown publisher the first time ("More info" → "Run anyway"),
-because the program is not code-signed.
+## Features
 
-## Updates
+- **Click-proof pause detection.** Band-limited median filtering ignores vinyl crackle, pops, and locked run-out grooves while adapting to each side's noise floor.
+- **Waveform and spectrogram editor.** Inspect transitions on a combined waveform/spectrogram timeline, drag start and end flags, audition 8-second transitions, and undo or redo up to 200 steps.
+- **Non-destructive cut lists.** Write CUE sheets (`.cue` for foobar2000), iZotope RX marker lists (`.txt`), and LosslessCut project files (`-proj.llc`) beside the source audio.
+- **Lossless and stream-copy export.** Export individual tracks as 16/24-bit FLAC or WAV with optional 10 ms de-click fades, or cut the original format without re-encoding via `ffmpeg`.
+- **Discogs titles and tagging.** Load tracklists by Discogs release ID or URL, match vinyl sides from filenames, and write full Vorbis or container metadata (`ALBUM`, `ARTIST`, `TRACKNUMBER`, `DISCOGS_*`).
+- **Batch CLI.** Process individual recordings or entire directories from the terminal, compare detected cuts against reference RX marker files, or drag files onto `vinyl-slicer.exe`.
 
-The Updates group at the bottom of the inspector shows the program's version.
-**Check for updates** asks GitHub at once whether a newer version is published; the
-window stays usable while it asks. With **Check automatically (once a day)** (on
-from the start) the program asks by itself in the background, at most once a day, and
-a note in the status bar announces a newer version. A click on it opens the group with
-what changed in every newer version, a **Download** button that opens the release page
-in the browser, and **Skip this version** for a version you do not want.
+## Installation
 
-To update: download `vinyl-slicer-windows.zip` from the release page, close Vinyl
-Slicer and unpack the new `vinyl-slicer.exe` over the old one. The program never
-downloads or installs anything by itself.
+### Windows (portable binary)
 
-What the check sends and keeps: one request to `api.github.com` for the list of
-releases of this repository, with the program's version in the `User-Agent` — no
-file names, no settings, no token. The answer is kept in
-`%LOCALAPPDATA%\vinyl-slicer\github-releases.json` and the settings (on/off, last
-check, a skipped version) in `%APPDATA%\vinyl-slicer\updates.txt`. A repeated check
-only asks whether the list changed (ETag), which GitHub answers without counting it
-against its limit of 60 anonymous requests per hour.
+1. Download `vinyl-slicer-windows.zip` from the [latest release](https://github.com/marcus-at-localhost/audio-slicer/releases/latest).
+2. Extract the archive to any folder and run `vinyl-slicer.exe`.
 
-Every version's changes are listed in [CHANGELOG.md](CHANGELOG.md).
+No installer or external runtime is required. On first launch, Windows SmartScreen may warn about an unrecognized publisher because the binary is not code-signed; click **More info** and **Run anyway**.
 
-## Audio formats and ffmpeg
+To update later, replace `vinyl-slicer.exe` with the executable from the new release archive. See [CHANGELOG.md](CHANGELOG.md) for release notes.
 
-Vinyl Slicer opens WAV, FLAC, AIFF, MP3, M4A/AAC and Ogg Vorbis by itself. ffmpeg
-is **optional** and only needed for two things:
+### Optional: ffmpeg
 
-- **opening other formats** such as Opus or WMA (ffmpeg decodes them for the program);
-- **"Original" export**: cutting the source file without re-encoding, like LosslessCut.
-  An MP3 stays an MP3, an M4A stays an M4A, with no quality loss and no conversion.
-  The cuts snap to the format's frame grid (a few milliseconds for MP3, AAC and Opus),
-  and there are no fades. Discogs tags are written into the slices too.
+Vinyl Slicer decodes WAV, FLAC, AIFF, MP3, M4A/AAC, and Ogg Vorbis natively. Install `ffmpeg` only if you need:
 
-ffmpeg is not included. The program looks for `ffmpeg.exe` next to
-`vinyl-slicer.exe`, then on the PATH; you can also pick it with "Choose ffmpeg.exe …"
-(remembered). Windows builds are available at <https://www.gyan.dev/ffmpeg/builds/>.
+- **Additional input formats** such as Opus or WMA.
+- **Original-format export** (`Original` in the GUI, `--format copy` on the CLI), which cuts MP3, M4A, Opus, or FLAC streams without re-encoding.
 
-For a lossy source (MP3, M4A, Opus …) the export starts on "Original". FLAC/WAV export
-from a lossy source keeps its sound exactly, but the files get much bigger and sound no
-better.
+Place `ffmpeg.exe` next to `vinyl-slicer.exe`, add it to your `PATH`, or locate it once via **Choose ffmpeg.exe...** in the export panel. Windows builds are available from [gyan.dev](https://www.gyan.dev/ffmpeg/builds/).
 
-## How the detection works
+### Build from source
 
-A simple dB threshold is unreliable on vinyl: crackle and clicks in the pauses jump
-over any fixed level. Vinyl Slicer therefore builds a *click-proof* level curve:
+Requires [Rust](https://www.rust-lang.org/) 1.95 or newer.
 
-1. The audio is band-limited to 120 Hz – 5 kHz (drops rumble and most hiss, keeps the
-   music body).
-2. Per 10 ms the *median* energy of ten 1 ms slices is taken — a click fills only one
-   or two of them.
-3. A 250 ms running median over those values removes pops and short bursts.
-
-The threshold then adapts to the side: it sits between the measured groove-noise floor
-and the typical music level. If you know the track count (e.g. from Discogs), enter it,
-and the N-1 most convincing pauses win.
-
-On 16 real sides the detection found 181 of 182 track starts and 180 of 182 track
-ends within ±1.5 s (mean deviation 0.18 s / 0.25 s).
-
-## The window
-
-Start the program without arguments (double-click). You get:
-
-- **Toolbar:** open a side, the demo side, play/pause with the position, zoom (in,
-  out, fit), the View menu (waveform, spectrogram, or both blended — the standard
-  view —, plus the detection overlay), Undo and Redo, a toggle for the inspector and
-  **Save & export**.
-- **Waveform:** the whole side as an overview with the visible range, a time ruler
-  and the waveform. Every track has a start flag (teal, pointing right) and an end
-  flag (orange, pointing left); each track is one marked region, as in iZotope RX or
-  LosslessCut. Pauses are shaded, the selected track is tinted. The standard view
-  blends the waveform with the spectrogram (colours like iZotope RX: blue = quiet,
-  red = loud; low frequencies at the bottom) and shows the click-proof level curve
-  with the threshold. The View menu switches to the waveform alone or the
-  spectrogram alone, or hides the level curve.
-- **Track table:** title (editable), start and end as text fields ("m:ss", "h:mm:ss"
-  or seconds), length, how the start was found, and buttons to play the track or its
-  transition and to join it with the previous one.
-- **Inspector on the right:** the selected track (title, start, end, length, play,
-  transition, split, join) and three collapsible groups: **Detection** (track count,
-  sensitivity, minimum pause, minimum track length, pre-roll, post-roll, and whether
-  pauses are left out – default, like your RX regions – or kept), **Titles & Discogs**
-  and **Save & export** (cut lists next to the audio file; track files in the format
-  of your choice).
-
-Keyboard and mouse:
-
-| Action | How |
-| --- | --- |
-| Play / pause | Space bar or the button |
-| Split a track | Double-click into it, or M at the playhead |
-| Move a boundary | Drag the teal start flag or the orange end flag, or type the time in the table or the inspector |
-| Join two tracks | Right-click the start flag of the later one, the join button in its table row, or Delete |
-| Listen to a track | Play button in the table row or the inspector (plays from the track start) |
-| Listen to a transition | Headphones button (4 s before to 4 s after the start) |
-| Zoom | Mouse wheel over the waveform |
-| Select a track | Click into it in the waveform or on its table row |
-| Undo / redo | Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z), or the two arrows in the toolbar |
-
-Files can also be dragged into the window.
-
-### Undo
-
-Every change to the cut list is kept, so nothing is lost by trying: dragging a flag,
-typing a time, splitting, joining, renaming a track, "Detect again", the titles from
-Discogs or from the names file. Ctrl+Z steps back, Ctrl+Y (or Ctrl+Shift+Z) forward;
-the tooltips of the toolbar arrows name the step. A new change after an undo drops the
-steps that were undone. Esc while you drag a flag puts it back where it was.
-
-The history belongs to the side that is open (up to 200 steps) and lives only in the
-program: nothing is written to disk until you save, and opening another side starts a
-new history. "Detect again" therefore no longer loses your hand edits for good.
-
-### Loading times
-
-The spectrogram is computed once when a side is loaded, in a background thread. A
-37-minute side takes about 2–3 seconds. The level curve and the cuts are ready at the
-same moment.
-
-## Track names
-
-Names come from a text file beside the side, one line per track:
-
+```powershell
+cargo build --release
 ```
+
+The compiled binary is written to `target/release/vinyl-slicer.exe` (or run `build-release.cmd` on Windows).
+
+## Quick start
+
+### Desktop editor
+
+Launch `vinyl-slicer.exe` without arguments:
+
+1. Drag an audio file into the window, click **Open**, or click **Try the demo side** to explore a built-in synthetic vinyl side with surface noise and clicks.
+2. Review the detected tracks in the waveform and track table. Click the headphones icon on any row to audition 4 seconds before to 4 seconds after a track start.
+3. Adjust boundaries by dragging the teal start flags or orange end flags, double-clicking inside a track to split it, or right-clicking a start flag to join two tracks.
+4. Open **Titles & Discogs** in the right-hand inspector to fetch track titles, or load a `<name>-tracks.txt` file.
+5. Click **Save & export** to write `.cue` / `.txt` / `-proj.llc` cut lists next to the source file or export individual track files.
+
+### Command line
+
+Analyze a vinyl side and write `<name>.cue` and `<name>.txt` (RX marker list) next to it:
+
+```powershell
+vinyl-slicer "Artist - Album - Side A.flac"
+```
+
+Preview detected cuts without writing any files:
+
+```powershell
+vinyl-slicer "Artist - Album - Side A.flac" --print
+```
+
+Example output:
+
+```text
+Artist - Album - Side A.flac
+  19:42.10 · 44100 Hz · 16 bit · 2 channels · groove noise -54 dB · music -18 dB · threshold -43 dB
+  #        Start         End     Length  Start found
+  01     0:03.20     3:41.85    3:38.65  after lead-in
+  02     3:44.45     7:12.10    3:27.65  after pause (95 %)
+  03     7:14.90    11:58.30    4:43.40  after pause (92 %)
+```
+
+Split a recording into Discogs-tagged FLAC tracks:
+
+```powershell
+vinyl-slicer "Artist - Album - Side B.flac" --discogs 25004809 --split tracks
+```
+
+## Desktop editor guide
+
+### Workspace layout
+
+- **Toolbar.** Open file, load demo side, transport controls (jump to music start, play/pause, position), zoom controls (in, out, fit), **View** menu (waveform, spectrogram, or blended view, plus detection level curve toggle), **Undo** / **Redo**, inspector toggle, and **Save & export**.
+- **Waveform and spectrogram.** Top overview bar for the full side, time ruler, flag strip, and main audio lane. Each track has a right-pointing teal start flag and a left-pointing orange end flag; pauses between tracks are shaded. By default, the waveform is blended with an iZotope RX-style spectrogram (blue = quiet, red = loud) and overlaid with the click-proof level curve, groove-noise floor, and detection threshold.
+- **Track table.** Displays track number, editable title, start time, end time (`m:ss.cc`, `h:mm:ss`, or seconds), length, detection confidence, and row actions (play track, play transition, join with previous).
+- **Inspector (right panel).** Edits the selected track and groups four collapsible panels: **Detection**, **Titles & Discogs**, **Save & export**, and **Updates**.
+
+### Keyboard and mouse shortcuts
+
+Keyboard shortcuts apply whenever no text input field is focused:
+
+| Action | Shortcut / gesture |
+| --- | --- |
+| Play / pause | `Space` |
+| Jump to music start | `Home` |
+| Select previous / next track | `Up` / `Down`, or click a track in the waveform or table |
+| Split track | `M` at the playhead, or double-click inside a track |
+| Move track boundary | Drag a start (teal) or end (orange) flag, or type a time and press `Enter` |
+| Cancel flag drag / clear selection | `Esc` |
+| Join with previous track | `Delete`, right-click the track's start flag, or click **Join** in the row |
+| Audition transition | Click the headphones button (plays from 4 s before to 4 s after track start) |
+| Zoom / pan timeline | Mouse wheel to zoom; `Shift` + wheel, horizontal scroll, or overview bar to pan |
+| Undo / redo | `Ctrl+Z` / `Ctrl+Y` (or `Ctrl+Shift+Z`) |
+
+Every edit to boundaries, titles, Discogs assignments, or re-detection settings is recorded in an in-memory 200-step undo history per open file, so running **Detect again** never permanently discards manual adjustments.
+
+## Command-line reference
+
+```text
+vinyl-slicer                         open the desktop editor
+vinyl-slicer --gui SIDE.flac         open SIDE.flac in the desktop editor
+vinyl-slicer SIDE.flac [...] [opts]  analyze files in CLI mode
+vinyl-slicer FOLDER [...] [opts]     analyze all audio files in FOLDER (non-recursive)
+```
+
+Dropping an audio file or folder onto `vinyl-slicer.exe` runs CLI mode with default outputs (`--cue` and `--markers`). Existing files are never overwritten unless `--force` is passed.
+
+Folder arguments scan `.wav`, `.flac`, `.aif`, `.aiff`, `.mp3`, `.ogg`, `.m4a`, `.caf`, and `.mka` files. Other formats supported by `ffmpeg` (such as `.opus` or `.wma`) can be passed directly by filename.
+
+### Output and metadata options
+
+| Option | Description |
+| --- | --- |
+| `--cue` | Write CUE sheet `<name>.cue` (default when no output flag is set) |
+| `--markers` | Write iZotope RX marker list `<name>.txt` (default when no output flag is set) |
+| `--llc` | Write LosslessCut project `<name>-proj.llc` |
+| `--split DIR` | Export individual track files into `DIR` (relative paths resolve next to the source file) |
+| `--format flac\|wav\|copy` | Export format for `--split`: `flac` (default), `wav`, or `copy` (stream copy via `ffmpeg`) |
+| `--names FILE` | Read track titles (one per line) from `FILE`; defaults to `<name>-tracks.txt` if present |
+| `--discogs REF` | Fetch titles and tags from a Discogs release ID (`25004809`, `[r25004809]`) or URL |
+| `--side X` | Select vinyl side (`A`, `B`, ...) for `--discogs`; inferred from filename if omitted |
+| `--print`, `--dry-run` | Print analysis and detected tracks without writing files |
+| `--force` | Overwrite existing cut lists and exported track files |
+| `--gui` | Open the input file in the desktop editor instead of running headless |
+| `--screenshot FILE.png` | Render the demo side to `FILE.png` and exit (used for automated UI checks) |
+
+### Detection options
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `--tracks N` | `0` | Expected track count (`0` = automatic; `N > 0` picks the `N - 1` clearest pauses) |
+| `--sensitivity P` | `30` | Threshold placement between groove noise (`0`) and music level (`100`), clamped to `5..75` |
+| `--min-gap S` | `0.8` | Minimum pause duration in seconds |
+| `--min-track S` | `20` | Minimum track duration in seconds |
+| `--pre-roll S` | `0.3` | Pause retained before each track onset in seconds |
+| `--post-roll S` | `0.5` | Tail retained after each track fade-out in seconds |
+| `--keep-gaps`, `--gapless` | off | Attach each inter-track pause to the preceding track instead of leaving pauses out |
+| `--drop-gaps` | on | Leave inter-track pauses out of track regions (default) |
+
+### Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | All files processed |
+| `1` | One or more files failed to load/export, or Discogs lookup failed |
+| `2` | Invalid arguments or no matching audio files found |
+
+## Track names and Discogs tagging
+
+### Sidecar track lists (`<name>-tracks.txt`)
+
+If a UTF-8 text file named `<name>-tracks.txt` sits next to `<name>.flac`, Vinyl Slicer loads its lines as track titles automatically:
+
+```text
 01. Walking In Jerusalem
 02. The Glory Road
 03. I'll Live On
 ```
 
-The file is called `<name>-tracks.txt` (the same name as the audio file, with
-`-tracks.txt` instead of `.flac`). Numbering like "01." or "1)" is dropped; a tab
-followed by a time or comment is ignored. Empty lines are skipped.
+Leading track numbers (`01.`, `1)`, `01 `) and `-` prefixes are stripped, empty lines are skipped, and anything after a tab character (such as a track duration) is ignored. When you save a cut list, modified titles are written back to `<name>-tracks.txt`.
 
-When you save the cut list, the names are written back to this file (only when they
-changed), so the next start finds them again.
+### Discogs integration
 
-## Discogs titles and tags
+In the inspector under **Titles & Discogs** (or via `--discogs`), enter a release ID or paste a `discogs.com/release/...` URL:
 
-In the left panel under **Discogs**, enter the release number (e.g. `25004809`) or
-paste its discogs.com address and press **Load**. The program then:
+- **Side matching.** Filenames containing patterns such as `Side B`, `Seite B`, `- B`, `_B`, or `(B)` automatically select that side's tracklist; you can switch sides or choose **all** in the inspector.
+- **Track count check.** If the detected track count differs from the Discogs side, a one-click action sets the expected count and re-runs detection.
+- **Metadata and filenames.** Exported FLAC and stream-copied (`Original`) tracks receive `ALBUM`, `ALBUMARTIST`, `ARTIST`, `TITLE`, `DATE`, `TRACKNUMBER` (continuous across sides), `DISCNUMBER`, `ORGANIZATION`, `GENRE`, `STYLE`, and `DISCOGS_*` tags, named `[disc.]NN - Artist - Title.<ext>`. An optional `Artist\Artist - Year - Album` subfolder can be created in the GUI. WAV exports receive Discogs filenames without embedded tags.
+- **Custom fields.** Manual title edits in the track table override Discogs titles. `Encoded by` and `Rating` can be set under **Your tags** and persist across sessions.
 
-- uses all tracks of the release, unless the file name names a side ("… Side B",
-  "… - B", "(B)"); buttons switch to one side;
-- puts the track titles of that side into the track table and "Artist - Album" into
-  the cut list (CUE / LosslessCut);
-- warns when Discogs lists a different track count, with a button that looks for
-  exactly that many tracks;
-- when saving the tracks as FLAC, writes a full tag set (ALBUM, ARTIST, DATE, TRACKNUMBER over the whole album — side B continues
-  after side A —, ORGANIZATION, GENRE, STYLE, DISCOGS_* …) and names the files
-  `NN - Artist - Title.flac`. Optional: an album folder
-  `Artist\Artist - Year - Album` inside the target folder.
+Setting a personal access token in `DISCOGS_TOKEN` (via the inspector or your environment) raises Discogs API rate limits. Lookups also work without a token at a lower rate limit.
 
-Titles you edit in the track table win over the Discogs title. "Encoded by" and
-the rating are not on Discogs; set them under "Your tags" — they
-are remembered. WAV files get the Discogs names but no tags.
+## Output formats and CUE behavior
 
-The API token is the `DISCOGS_TOKEN` variable in your Windows user environment. Paste it in the Discogs panel and press Save to store it there; "Remove"
-deletes it again. Without a token Discogs is still asked, only slower. Downloaded releases are cached in
-`VINYLPIPE_CACHE` if set, else in `%LOCALAPPDATA%\vinyl-slicer\discogs-cache`.
+### Non-destructive cut lists
 
-Command line: `--discogs 25004809 [--side B] --split tracks`.
+Saved next to the source audio file without modifying or re-encoding it:
 
-## Saving the result
+- **CUE sheet (`.cue`).** Opens a single side file as individual tracks in players like foobar2000 and imports into LosslessCut. Performer and album fields are split from `Artist - Album`.
+- **LosslessCut project (`<name>-proj.llc`).** Loaded automatically by LosslessCut when opening the audio file, preserving exact start and end times per segment.
+- **RX marker list (`.txt`).** Tab-separated region file matching iZotope RX's `Time` marker export format.
 
-### Cut list beside the side (no re-encoding)
+### Why CUE sheets include pauses
 
-Tick what you need and press "Save cut list" (the files go next to the audio file):
+The CUE format defines track start points (`INDEX 01`) and optional pre-gap markers (`INDEX 00`), not standalone track end times. Each track plays until the next track begins, and the final track runs to the end of the file. When playing a `.cue` file directly, inter-track pauses remain audible between tracks.
 
-- **CUE file (.cue)** — foobar2000 shows the side as tracks; LosslessCut can import it.
-- **LosslessCut project (<name>-proj.llc)** — LosslessCut loads it when the side is
-  opened, then exports the segments without re-encoding.
-- **RX marker list (.txt)** — the same format as the iZotope RX marker export.
+If you want files with pauses removed, export individual tracks (`FLAC`, `WAV`, or `Original`) or export segments from the `-proj.llc` project in LosslessCut. For lossy inputs (MP3, M4A, Opus), the GUI defaults to `Original` stream-copy export to avoid inflating file sizes with lossless re-encoding.
 
-The names file `<name>-tracks.txt` is written beside them.
+## How pause detection works
 
-### Tracks as files
+A fixed dB silence gate fails on vinyl because clicks and surface crackle routinely spike above any threshold. Vinyl Slicer computes a click-resistant level envelope in three steps:
 
-Choose FLAC or WAV and a target folder, then press "Save N tracks as …". A
-10 ms fade at every cut avoids audible clicks.
+1. **Band-pass filtering (120 Hz to 5 kHz)** removes subsonic warp/rumble and high-frequency hiss while keeping musical energy.
+2. **10 ms sub-window medians** take the median energy of ten 1 ms slices, rejecting isolated clicks that span only 1 to 2 ms.
+3. **250 ms running median** suppresses pops and brief surface bursts.
 
-## The command line
+The detection threshold is then placed adaptively between the side's measured groove-noise floor and typical music level, while locked run-out grooves with repeating revolution clicks are excluded from the end of the side. When an expected track count `N` is provided, the `N - 1` highest-scoring pauses win.
 
-The same program works without the window. Open a terminal in the folder of the
-.exe and pass one or more sides or folders:
+On the 29-side reference set, automatic detection matched the exact track count on 28 sides, placing 292 of 300 track starts and 291 of 300 track ends within ±1.5 s of hand-placed RX markers.
 
-```
-vinyl-slicer SIDE.flac
-vinyl-slicer FOLDER
-vinyl-slicer A.flac B.flac --markers --split tracks --names names.txt
-```
+### Known limitations
 
-Without an output option, the CUE file and the RX marker list are written beside
-each side. Existing files are skipped unless `--force` is given.
+- **Gapless segues.** Tracks that crossfade or flow together without a drop to groove noise cannot be separated by level; split them manually by double-clicking in the waveform or pressing `M`.
+- **Very short tracks.** Pieces shorter than `--min-track` (default 20 s) or separated by pauses shorter than `--min-gap` (default 0.8 s) require lowering those thresholds or placing a manual cut.
 
-| Option | Meaning |
+## Configuration, caches, and updates
+
+### Environment variables and local files
+
+| Path or variable | Purpose |
 | --- | --- |
-| `--cue` | write `<name>.cue` |
-| `--llc` | write `<name>-proj.llc` |
-| `--markers` | write `<name>.txt` (RX marker list) |
-| `--split DIR` | also write the tracks as files into DIR (relative: beside the side) |
-| `--format flac\|wav` | format for `--split` (default flac) |
-| `--names FILE` | track names, one per line; without it `<name>-tracks.txt` beside the side is used |
-| `--print` | only show the result, write nothing |
-| `--force` | overwrite existing files |
-| `--tracks N` | expected track count; 0 = automatic |
-| `--sensitivity P` | threshold between groove noise (0) and music (100), default 30 |
-| `--min-gap S` | shortest pause in seconds (default 0.8) |
-| `--min-track S` | shortest track in seconds (default 20) |
-| `--pre-roll S` | pause kept before each track start (default 0.3) |
-| `--post-roll S` | tail kept after each track end (default 0.5) |
-| `--keep-gaps` | gapless: the pause belongs to the track before (default: left out) |
-| `--gui` | open the side in the window instead |
-| `--screenshot FILE.png` | start, draw, save a picture of the window and exit (for checks) |
+| `DISCOGS_TOKEN` | Discogs personal access token (read from process or Windows user/system environment; saved to `HKCU\Environment` from the GUI) |
+| `VINYLPIPE_CACHE` | Optional directory override for cached Discogs JSON responses |
+| `%LOCALAPPDATA%\vinyl-slicer\discogs-cache\` | Default cache for Discogs release and artist JSON responses |
+| `%LOCALAPPDATA%\vinyl-slicer\github-releases.json` | Cached GitHub Releases API response for update checks |
+| `%APPDATA%\vinyl-slicer\discogs-tags.txt` | Remembered `Encoded by` and `Rating` tag values |
+| `%APPDATA%\vinyl-slicer\ffmpeg-path.txt` | Path to a manually selected `ffmpeg.exe` |
+| `%APPDATA%\vinyl-slicer\updates.txt` | Update check preferences (auto-check toggle, last check timestamp, ETag, skipped version) |
 
-Dragging a file onto the .exe does the same as passing it on the command line.
+### Update checks
 
-If a `<name>.txt` RX marker list exists beside the side, every run compares the found
-cuts with it and prints the deviation per track plus a total hit rate.
+When **Check automatically (once a day)** is enabled in the **Updates** inspector section (default: on), the desktop app queries `api.github.com/repos/marcus-at-localhost/audio-slicer/releases` in the background at most once per 24 hours. Repeated checks send `If-None-Match` (ETag) so unchanged responses return `304 Not Modified` without consuming GitHub's anonymous rate limit.
 
-## CUE files
+Only the app version in `User-Agent` is transmitted. Vinyl Slicer never downloads or installs updates automatically; clicking **Download** opens the GitHub release page in your browser.
 
-A CUE file has no end time for a track: every track runs until the next track begins
-(the last one until the end of the audio file). The pauses between and after the tracks
-are therefore part of the track before them when a player reads the CUE file — that
-is how the CUE format works, not a mistake in the cut list. `INDEX 01` is the start of
-the track; `INDEX 00` marks where the pause before it begins. If you want the tracks
-without the pauses, use "Save tracks as files" (FLAC or WAV): these files end where
-the music ends. LosslessCut's project file also uses the real ends, so exporting from
-LosslessCut gives clean tracks too.
+## Development
 
-## What does not work (yet)
+Run the test suite:
 
-- Tracks that flow into each other without a pause (a segue) cannot be found by
-  level; set a cut by hand there (double-click).
-- Very short pieces (under about 30 s) with short pauses may need a hand-set cut.
-- LosslessCut loading the `-proj.llc` on its own is documented by LosslessCut (a
-  project file named `<name>-proj.llc` beside the media file is loaded when the file
-  is opened), but it was not tested here with your installed version; if the segments
-  do not appear, import the `.cue` there.
-
-## Building from source
-
-Requires Rust 1.95 or newer (required by eframe).
-
-```
-cargo build --release
+```powershell
+cargo test
 ```
 
-The program is then at `target/release/vinyl-slicer.exe` (or double-click
-`build-release.cmd`). `cargo test` runs the tests.
+UI architecture and visual conventions are documented in [docs/ui-design.md](docs/ui-design.md). Key dependencies: `eframe`/`egui` (UI), `cpal` (playback), `symphonia` (native audio decoding), `hound` (WAV), `flacenc` (FLAC), `rfd` (file dialogs), `ureq` (Discogs and GitHub API with native OS TLS), and `png` (headless screenshots).
 
-The window title shows the program's version: `Vinyl Slicer v` followed by the number
-from the `version` line in `Cargo.toml` (for example `Vinyl Slicer v0.4.0` for this
-release) — the one place to change it. A compiled program takes the number in when
-it is built, so change the line first and build afterwards.
+### Detection regression check
 
-Dependencies: eframe/egui (window), cpal (playback), symphonia (decoding), hound (WAV),
-flacenc (FLAC), rfd (file dialogs), ureq (Discogs and the update check), png (screenshot). The edit history
-(`src/history.rs`) has no dependencies.
+When changing `src/detect.rs`, compare detection accuracy before and after your change against a folder of vinyl sides accompanied by reference iZotope RX marker files (`<name>.txt`):
 
-### Checking the detection after a change
-
-Run the command line on a folder of sides that have a hand-made RX marker list
-(`<name>.txt`) beside them, with `--print` so nothing is written:
-
-```
+```powershell
 vinyl-slicer FOLDER --print
 ```
 
-The last lines compare every found track start and end with the marker lists. Note the
-totals before a change to the detection and compare them after it; on the reference set
-(29 sides) they were: track count right on 28, starts 292 of 300, ends 291 of 300 (±1.5 s).
+When `<name>.txt` exists beside an audio file, the CLI prints per-track start/end deviations (`Start vs RX`, `End vs RX`) and a summary across all sides (sides with exact track count, starts and ends within ±1.5 s, and mean deviation). Verify totals against the baseline before committing detection changes.
 
-## Releases
+### Cutting a release
 
-Every version tag that starts with `v` (for example `v0.1.0`) makes GitHub Actions
-build the Windows program and attach `vinyl-slicer-windows.zip` to a new release.
-Set the same number in the `version` line of `Cargo.toml` before you set the tag:
-the built program shows that number in its window title.
+1. Update `version` in `Cargo.toml` (used by the window title and update checker).
+2. Move entries from `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md) into `## [X.Y.Z] - YYYY-MM-DD` and update the comparison links (`cargo test` verifies that `CHANGELOG.md` has a non-empty section matching `Cargo.toml`).
+3. Commit, create an annotated tag `vX.Y.Z`, and push `main` and the tag.
 
-Each finished change to the program gets a new version: the next third number for
-a fix (for example `v0.2.1`), the next second number for a new feature or a new
-look (for example `v0.3.0`).
-
-Before the tag, move the changes from `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md)
-into a section `## [X.Y.Z] - YYYY-MM-DD`. That section becomes the text of the GitHub
-release and is what the program shows under Updates; the release build stops when it
-is missing, and `cargo test` checks that the version in `Cargo.toml` has one.
+Pushing a `v*` tag triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which runs tests, builds `vinyl-slicer.exe`, extracts the matching `CHANGELOG.md` section as release notes, and publishes `vinyl-slicer-windows.zip` to GitHub Releases.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).
