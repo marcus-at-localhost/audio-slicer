@@ -11,6 +11,12 @@ not for developers.
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-08
+
+### Changed
+
+- The downloaded package includes the current guide, with a picture of the demo side zoomed into a pause between two tracks.
+
 ## [0.4.0] - 2026-12-08
 
 ### Added
@@ -62,7 +68,8 @@ not for developers.
   (with ffmpeg), tagged with titles from Discogs.
 - Command line for the same steps without the window.
 
-[Unreleased]: https://github.com/marcus-at-localhost/vinyl-slicer/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/marcus-at-localhost/vinyl-slicer/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/marcus-at-localhost/vinyl-slicer/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/marcus-at-localhost/vinyl-slicer/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/marcus-at-localhost/vinyl-slicer/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/marcus-at-localhost/vinyl-slicer/compare/v0.1.0...v0.2.0

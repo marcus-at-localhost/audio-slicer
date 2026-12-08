@@ -45,8 +45,9 @@ jobs:
       - name: Package
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force dist | Out-Null
+          New-Item -ItemType Directory -Force dist, dist/docs | Out-Null
           Copy-Item target/release/vinyl-slicer.exe, README.md, CHANGELOG.md, LICENSE dist/
+          Copy-Item docs/editor-gap.png dist/docs/
           Compress-Archive -Path dist/* -DestinationPath vinyl-slicer-windows.zip -Force
 
       - name: Upload build artifact
